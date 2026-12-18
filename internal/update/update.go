@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
+	"github.com/jamesandrs/bansos-router-go/internal/tlsroots"
 )
 
 // version is VERSION in src/update.ts, from package.json "version".
@@ -434,7 +435,7 @@ func fetchJSON(rawURL string, timeout time.Duration) (ok bool, body jsonv.Value,
 	}
 	client := &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{Proxy: nil}, // Node fetch ignores proxy env
+		Transport: &http.Transport{Proxy: nil, DialContext: tlsroots.DialContext}, // Node fetch ignores proxy env
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 20 {
 				return errors.New("too many redirects")

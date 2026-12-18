@@ -6,11 +6,14 @@
 package tlsroots
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 func candidateFiles() []string {
@@ -60,17 +63,56 @@ func Install() {
 			}
 		}
 	}
-	if !loaded {
-		return
-	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return
 	}
 	clone := transport.Clone()
-	if clone.TLSClientConfig == nil {
-		clone.TLSClientConfig = &tls.Config{}
+	clone.DialContext = DialContext
+	if loaded {
+		if clone.TLSClientConfig == nil {
+			clone.TLSClientConfig = &tls.Config{}
+		}
+		clone.TLSClientConfig.RootCAs = pool
 	}
-	clone.TLSClientConfig.RootCAs = pool
 	http.DefaultTransport = clone
+}
+
+// --- DNS fallback ---
+// Pure-Go (CGO_ENABLED=0) binaries in Termux have no /etc/resolv.conf,
+// so the built-in resolver fails every lookup in ~ms (502 upstream).
+// Fall back to public resolvers when the system lookup fails.
+
+var publicResolvers = []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
+
+// DialContext is the DNS-fallback dialer for custom transports.
+func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	conn, err := dialer.DialContext(ctx, network, addr)
+	if err == nil {
+		return conn, nil
+	}
+	host, port, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil || net.ParseIP(host) != nil {
+		return nil, err
+	}
+	for _, server := range publicResolvers {
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				d := &net.Dialer{Timeout: 5 * time.Second}
+				return d.DialContext(ctx, "udp", server)
+			},
+		}
+		ips, lookupErr := resolver.LookupIP(ctx, "ip", host)
+		if lookupErr != nil || len(ips) == 0 {
+			continue
+		}
+		for _, ip := range ips {
+			if conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); dialErr == nil {
+				return conn, nil
+			}
+		}
+	}
+	return nil, err
 }
