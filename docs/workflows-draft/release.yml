@@ -1,0 +1,61 @@
+# DRAFT — Jayden commits this to .github/workflows/release.yml himself
+# (Muse GitHub App lacks Workflows write permission).
+# Tag/manual only: never per-commit (Actions budget).
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without v prefix (manual run; tag must exist)"
+        required: true
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: oven-sh/setup-bun@v2
+      - name: Build dashboard (Bun, no npm)
+        env:
+          BANSOS_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          cd web
+          bun install --frozen-lockfile
+          bun run build
+      - name: Vet + test (confirm only; fixes verified locally first)
+        run: |
+          go vet ./...
+          go test ./...
+      - name: GoReleaser (archives + checksums + GitHub release)
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Termux packages + flat repo indices
+        run: |
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then version="${GITHUB_REF_NAME#v}"; fi
+          mkdir -p dist-termux
+          tar -xzf "dist/bansos-go_${version}_android_arm64.tar.gz" -C dist-termux bansos-go
+          scripts/package-termux.sh dist-termux/bansos-go "$version" dist-termux
+          rm dist-termux/bansos-go
+          scripts/make-repos.sh dist-termux dist-termux
+          (cd dist-termux && sha256sum bansos-go_* bansos-go-* > SHA256SUMS-termux.txt)
+      - name: Upload Termux assets to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then version="${GITHUB_REF_NAME#v}"; fi
+          gh release upload "v$version" dist-termux/* --clobber

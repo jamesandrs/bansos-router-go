@@ -1,0 +1,43 @@
+# GoReleaser: tag-triggered only (see docs/workflows-draft/release.yml).
+# Dashboard is rebuilt with Bun before this runs (ui-dist embedded).
+version: 2
+project_name: bansos-go
+before:
+  hooks:
+    - go mod tidy
+builds:
+  - id: bansos-go
+    main: ./cmd/bansos-go
+    binary: bansos-go
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows, android]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: android
+        goarch: amd64
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+archives:
+  - id: default
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+release:
+  github:
+    owner: jamesandrs
+    name: bansos-router-go
+  # Termux .deb/.pkg.tar.xz + repo indices are built by
+  # scripts/package-termux.sh + scripts/make-repos.sh and uploaded by
+  # the release workflow alongside these archives.
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]

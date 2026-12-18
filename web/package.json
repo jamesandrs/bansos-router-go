@@ -1,0 +1,21 @@
+{
+  "name": "bansos-router-web",
+  "private": true,
+  "version": "0.6.6",
+  "type": "module",
+  "description": "bansos-router dashboard (Preact), built with Bun and embedded into bansos-go via go:embed. No npm.",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "lucide-preact": "^1.33.0",
+    "preact": "^11.0.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "@tailwindcss/vite": "^4.3.3",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.2.2"
+  }
+}

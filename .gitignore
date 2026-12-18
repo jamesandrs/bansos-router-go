@@ -5,3 +5,4 @@ web/node_modules/
 extensions/pi/dist/
 extensions/pi/node_modules/
 *.tmp
+web/node_modules/

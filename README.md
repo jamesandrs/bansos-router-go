@@ -5,11 +5,16 @@ endpoint — a Go port of [bansos-router](https://github.com/jamesandrs/bansos-r
 shipping as a single static binary: **`bansos-go`**. No Node runtime needed,
 including on Termux (Android arm64).
 
-> **Status: port in progress.** The TypeScript implementation
-> ([jamesandrs/bansos-router](https://github.com/jamesandrs/bansos-router),
-> itself a fork of [ihsan-ramadhan/bansos-router](https://github.com/ihsan-ramadhan/bansos-router))
-> is the behavioral reference. See [PORTING.md](PORTING.md) for the plan,
-> stack, and migration order. Until parity, use the TS release.
+> **Status: daemon core + dashboard + distribution landed; first
+> release pending.** All bridgeable modules were ported with
+> go-anything (record/diff/fuzz/gate against the TS original — see
+> [docs/go-anything/](docs/go-anything/)); the daemon, CLI, embedded
+> dashboard, installer, Termux repo scripts, omp marketplace and
+> GoReleaser config are in tree. Remaining: Jayden commits the
+> workflow drafts ([docs/workflows-draft/](docs/workflows-draft/)),
+> cuts the first tag, and device-tests on Termux. Until then the TS
+> release ([jamesandrs/bansos-router](https://github.com/jamesandrs/bansos-router))
+> remains the safe install.
 
 ## What it does
 
@@ -61,7 +66,18 @@ before the port:
 - **omp plugin**: stays TypeScript; omp loads it directly via marketplace.
 - **Releases**: GoReleaser on version tags only.
 
-## Usage (target)
+## Install
+
+```sh
+# desktop + Termux (auto-detects; Termux registers the flat apt/pacman repo)
+curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh
+
+# omp plugin (oh-my-pi)
+omp plugin marketplace add jamesandrs/bansos-router-go
+omp plugin install pi-bansos-router@bansos
+```
+
+## Usage
 
 ```sh
 bansos-go start --bg     # daemon + dashboard on 127.0.0.1:17070

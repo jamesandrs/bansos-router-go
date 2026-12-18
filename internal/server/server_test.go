@@ -326,19 +326,23 @@ func TestStrictUpstreamBlock(t *testing.T) {
 	}
 }
 
-func TestStaticPlaceholderAndFavicon(t *testing.T) {
+func TestStaticDashboardAndFavicon(t *testing.T) {
 	s, _ := newTestServer(t, config.Default(), nil, nil)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Host = "127.0.0.1:17070"
 	req.RemoteAddr = "127.0.0.1:1234"
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "daemon is online") {
-		t.Fatalf("placeholder: %d", rec.Code)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Bansos Router") {
+		t.Fatalf("dashboard: %d", rec.Code)
 	}
-	code, _, _ := do(t, s, "GET", "/favicon.ico", "", nil)
-	if code != 204 {
-		t.Fatalf("favicon: %d", code)
+	req = httptest.NewRequest("GET", "/favicon.ico", nil)
+	req.Host = "127.0.0.1:17070"
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Body.Len() == 0 {
+		t.Fatalf("favicon: %d", rec.Code)
 	}
 }
 

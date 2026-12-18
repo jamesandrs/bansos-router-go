@@ -1,0 +1,29 @@
+# DRAFT — Jayden commits this to .github/workflows/ci.yml himself
+# (Muse GitHub App lacks Workflows write permission).
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: oven-sh/setup-bun@v2
+      - name: Build dashboard (Bun, no npm)
+        run: |
+          cd web
+          bun install --frozen-lockfile
+          bun run build
+      - name: Vet + test
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Cross-compile smoke (android/arm64 + windows/amd64)
+        run: |
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -o /tmp/bansos-go-android ./cmd/bansos-go
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/bansos-go.exe ./cmd/bansos-go

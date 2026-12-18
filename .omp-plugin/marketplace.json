@@ -1,0 +1,25 @@
+{
+  "name": "bansos",
+  "owner": {
+    "name": "jamesandrs"
+  },
+  "metadata": {
+    "description": "bansos-router plugins for omp"
+  },
+  "plugins": [
+    {
+      "name": "pi-bansos-router",
+      "description": "Free keyless coding models via the local bansos-go daemon: registers the bansosr provider (combos included) and manages the daemon",
+      "source": "./extensions/pi",
+      "category": "development",
+      "tags": [
+        "llm",
+        "router",
+        "free-models",
+        "fallback"
+      ],
+      "repository": "https://github.com/jamesandrs/bansos-router-go",
+      "license": "GPL-3.0-only"
+    }
+  ]
+}

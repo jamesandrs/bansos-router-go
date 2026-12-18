@@ -134,3 +134,15 @@ bansos-router-go/
 - Repo: `bansos-router-go`, binary/command: `bansos-go` (decided 2026-12-19).
 - Versioning: continue 0.6.x, or 1.0.0 for the Go rewrite?
 - Keep npm tarball releases during transition, or cut over at parity?
+
+## Status update (2026-12-19)
+
+Steps 1–8 landed locally: gated go-anything units (routing, plugins,
+security, protocols, upstreams, state, rate-limit, adapters, relay,
+update, cli writers), hand-built daemon/CLI/stream encoders, Bun-built
+dashboard embedded via go:embed (`web/` → `internal/server/ui-dist`),
+`install.sh`, Termux packaging + flat repo scripts (`scripts/`), omp
+marketplace + `extensions/pi`, `.goreleaser.yml`. Workflow files are
+drafted in `docs/workflows-draft/` for Jayden to commit (App lacks
+Workflows write). Known gaps: relay egress forwarding, some admin
+501s, setup for non-omp harnesses, Termux device test, first tag.
