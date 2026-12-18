@@ -29,6 +29,7 @@ import (
 	"github.com/jamesandrs/bansos-router-go/internal/server"
 	"github.com/jamesandrs/bansos-router-go/internal/setup"
 	"github.com/jamesandrs/bansos-router-go/internal/state"
+	"github.com/jamesandrs/bansos-router-go/internal/tlsroots"
 )
 
 // version is stamped by GoReleaser via -ldflags.
@@ -37,7 +38,10 @@ var version = "0.1.0"
 const defaultPort = 17070
 const maxPort = 17090
 
-func main() { os.Exit(run(os.Args[1:])) }
+func main() {
+	tlsroots.Install()
+	os.Exit(run(os.Args[1:]))
+}
 
 func run(args []string) int {
 	jsonOut := false
