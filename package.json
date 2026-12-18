@@ -1,0 +1,11 @@
+{
+  "name": "bansos-router-go",
+  "private": true,
+  "description": "Bun-managed JS tooling for bansos-router-go (dashboard build, omp plugin). Go code builds with go build; no npm.",
+  "scripts": {
+    "build:ui": "cd web && bun install && bun run build",
+    "build": "bun run build:ui && go build -o bansos-go ./cmd/bansos-go",
+    "test": "go test ./...",
+    "vet": "go vet ./..."
+  }
+}

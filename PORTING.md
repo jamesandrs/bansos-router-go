@@ -53,6 +53,8 @@ bansos-router-go/
   web/embed.go               //go:embed dist
   extensions/pi/             omp plugin (unchanged TS) + marketplace catalog at repo root
   .omp-plugin/marketplace.json
+  install.sh                   checksum-verified installer (desktop + Termux)
+  packaging/termux/            .deb + flat apt/pacman repo generation (omp-termux pattern)
   .goreleaser.yaml
   .github/workflows/         ci.yml (push/PR: vet+test+build), release.yml (tag/manual only)
 ```
@@ -89,9 +91,22 @@ bansos-router-go/
    UI calls; embed Bun-built UI; verify every tab against Go daemon.
 7. **CLI completeness**: doctor, setup adapters, autostart, update check,
    stop --all scan.
-8. **Release**: GoReleaser matrix incl. android/arm64; install script
-   (curl release asset); Termux test on device; marketplace catalog carried
-   over so `omp plugin install pi-bansos-router@bansos` keeps working.
+8. **Release + distribution** (all three channels, like omp-termux):
+   - GoReleaser matrix incl. android/arm64, tag-triggered only.
+   - **Installer**: `install.sh` one-liner (curl from GitHub Release,
+     checksum-verified, installs `bansos-go` to `~/.local/bin` or Termux
+     `$PREFIX/bin`); detects Termux vs desktop.
+   - **Termux repository**: flat apt repo (and termux-pacman package) hosted
+     as release assets, same pattern as omp-termux — `.deb` with exact-size
+     metadata, `Packages`/`Release` indices in the release, installer adds
+     the source pointing at `releases/latest/download`. No gh-pages
+     (100 MB git file limit).
+   - **omp marketplace**: `.omp-plugin/marketplace.json` in this repo
+     (name `bansos`), plugin source `./extensions/pi`, so
+     `omp plugin marketplace add jamesandrs/bansos-router-go` +
+     `omp plugin install pi-bansos-router@bansos` replaces the TS repo's
+     catalog at cutover.
+   - Termux device test before announcing.
 
 ## Parity rules
 

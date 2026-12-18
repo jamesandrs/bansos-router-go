@@ -1,0 +1,7 @@
+/bansos-go
+/dist/
+web/dist/
+web/node_modules/
+extensions/pi/dist/
+extensions/pi/node_modules/
+*.tmp
