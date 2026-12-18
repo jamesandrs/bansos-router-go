@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jamesandrs/bansos-router-go/internal/plugins"
 	"github.com/jamesandrs/bansos-router-go/internal/routing"
 )
 
@@ -51,19 +52,8 @@ type LocalUpstream struct {
 type Retry = routing.Retry
 type Combo = routing.Combo
 
-type Plugin struct {
-	Enabled bool   `json:"enabled"`
-	Level   string `json:"level"`
-}
-
-type Plugins struct {
-	RTK      Plugin `json:"rtk"`
-	Caveman  Plugin `json:"caveman"`
-	Ponytail Plugin `json:"ponytail"`
-	ADHD     Plugin `json:"adhd"`
-	Serena   Plugin `json:"serena"`
-	Antislop Plugin `json:"antislop"`
-}
+type Plugin = plugins.Plugin
+type Plugins = plugins.Config
 
 type Config struct {
 	Port              int             `json:"port"`
