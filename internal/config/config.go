@@ -15,6 +15,7 @@ import (
 
 	"github.com/jamesandrs/bansos-router-go/internal/plugins"
 	"github.com/jamesandrs/bansos-router-go/internal/routing"
+	"github.com/jamesandrs/bansos-router-go/internal/security"
 )
 
 // Dir returns the bansos state directory: $BANSOS_DIR or ~/.bansos.
@@ -35,13 +36,7 @@ func RelayStateFile() string { return filepath.Join(Dir(), "relay-state.json") }
 func LogDir() string         { return filepath.Join(Dir(), "logs") }
 func LogFile() string        { return filepath.Join(LogDir(), "bansosd.log") }
 
-type Security struct {
-	Mode                       string   `json:"mode"`
-	AllowedUpstreams           []string `json:"allowedUpstreams"`
-	AllowCrossProviderFailover bool     `json:"allowCrossProviderFailover"`
-	UnsafeAllowNonLoopbackBind bool     `json:"unsafeAllowNonLoopbackBind"`
-	DLP                        string   `json:"dlp"`
-}
+type Security = security.Config
 
 type LocalUpstream struct {
 	Name    string `json:"name"`
@@ -91,17 +86,12 @@ func Default() Config {
 		Port:              17070,
 		Bind:              "127.0.0.1",
 		RefreshIntervalMs: 30 * 60_000,
-		Security: Security{
-			Mode:                       "normal",
-			AllowedUpstreams:           []string{},
-			AllowCrossProviderFailover: true,
-			DLP:                        "redact",
-		},
-		MaxBodyBytes:   DefaultBodyBytes,
-		LocalUpstreams: []LocalUpstream{},
-		Retry:          DefaultRetry,
-		Combos:         []Combo{},
-		Plugins:        NormalizePlugins(nil),
+		Security:          security.DefaultConfig(),
+		MaxBodyBytes:      DefaultBodyBytes,
+		LocalUpstreams:    []LocalUpstream{},
+		Retry:             DefaultRetry,
+		Combos:            []Combo{},
+		Plugins:           NormalizePlugins(nil),
 	}
 }
 
@@ -180,30 +170,7 @@ func NormalizeBodyBytes(value any) int64 {
 	return r
 }
 
-func NormalizeSecurity(raw json.RawMessage) Security {
-	out := Default().Security
-	var r struct {
-		Mode                       any   `json:"mode"`
-		AllowedUpstreams           []any `json:"allowedUpstreams"`
-		AllowCrossProviderFailover any   `json:"allowCrossProviderFailover"`
-		UnsafeAllowNonLoopbackBind any   `json:"unsafeAllowNonLoopbackBind"`
-		DLP                        any   `json:"dlp"`
-	}
-	_ = json.Unmarshal(raw, &r)
-	if normalizedMode(r.Mode) == "strict" {
-		out.Mode = "strict"
-	}
-	if r.AllowedUpstreams != nil {
-		out.AllowedUpstreams = dedupe(cleanStrings(r.AllowedUpstreams))
-	}
-	// strict mode stays fail-closed even if a stale config says otherwise
-	out.AllowCrossProviderFailover = out.Mode != "strict" && r.AllowCrossProviderFailover != false
-	out.UnsafeAllowNonLoopbackBind = r.UnsafeAllowNonLoopbackBind == true
-	if normalizedMode(r.DLP) == "block" {
-		out.DLP = "block"
-	}
-	return out
-}
+func NormalizeSecurity(raw json.RawMessage) Security { return security.NormalizeConfig(raw) }
 
 func NormalizeRetry(raw json.RawMessage) Retry { return routing.NormalizeRetry(raw) }
 
