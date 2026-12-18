@@ -1,0 +1,91 @@
+# bansos-router-go
+
+Free, keyless coding models behind one local OpenAI/Anthropic-compatible
+endpoint — a Go port of [bansos-router](https://github.com/jamesandrs/bansos-router),
+shipping as a single static binary: **`bansos-go`**. No Node runtime needed,
+including on Termux (Android arm64).
+
+> **Status: port in progress.** The TypeScript implementation
+> ([jamesandrs/bansos-router](https://github.com/jamesandrs/bansos-router),
+> itself a fork of [ihsan-ramadhan/bansos-router](https://github.com/ihsan-ramadhan/bansos-router))
+> is the behavioral reference. See [PORTING.md](PORTING.md) for the plan,
+> stack, and migration order. Until parity, use the TS release.
+
+## What it does
+
+`bansos-go` runs a local daemon (default `127.0.0.1:17070`) that routes
+chat requests across free model providers — OpenCode Zen, Kilo, LLM7,
+OVHcloud, and local OpenAI-compatible endpoints — with automatic retry and
+fallback when a provider rate-limits or goes down. Point any
+OpenAI/Anthropic-compatible harness at it:
+
+- `POST /v1/chat/completions` (OpenAI chat, streaming SSE)
+- `POST /v1/responses` (OpenAI Responses)
+- `POST /v1/messages` (Anthropic)
+- `GET /v1/models`, `GET /healthz`
+- Web dashboard for models, combos, activity, playground, logs, settings
+
+## Improvements over the original fork
+
+Carried over from the TS fork, where these were built and device-tested
+before the port:
+
+- **Kilo rate-limit survival** — free-model request pacing, same-model retry
+  honoring `Retry-After`, explicit model allowlist (`kiloModels`) for
+  dropped `:free` promos, optional `KILO_API_KEY` for paid models
+  (explicit-request only, never failover targets), clear paid-gate errors,
+  and `unavailable_model` failing over instead of dead-ending.
+- **Retry & fallback settings** — max retries before fallback and max retry
+  timeout, live-applied from the dashboard.
+- **Model combos** (9router-style) — named, ordered fallback lists requested
+  as `combo/<name>`, edited in a dedicated Combos tab with a cross-provider
+  model picker (search, provider filters, reorder). Combo limits follow the
+  smallest member's context/output, like upstream 9router.
+- **Token-saver plugins** (9router-style) — RTK tool-result compression,
+  Caveman, Ponytail, I-have-ADHD, Serena steering, and Antislop. Every
+  plugin toggles and levels (lite/full/ultra) independently and stacks;
+  per-request opt-out via `x-bansos-plugins: off`.
+- **omp-first integration** — [oh-my-pi](https://github.com/can1357/oh-my-pi)
+  plugin installed from the in-repo marketplace
+  (`omp plugin marketplace add jamesandrs/bansos-router`, then
+  `omp plugin install pi-bansos-router@bansos`), full thinking-effort ladder
+  up to `max`, and a model catalog that never shrinks to the partial
+  startup seed list.
+
+## Stack
+
+- **Go** (stdlib `net/http`, `encoding/json`, `go:embed`), `CGO_ENABLED=0`
+  static binary for linux/darwin/windows + android/arm64.
+- **Dashboard**: existing Preact UI, built with **Bun** (package manager and
+  script runner — no npm) and embedded into the binary.
+- **omp plugin**: stays TypeScript; omp loads it directly via marketplace.
+- **Releases**: GoReleaser on version tags only.
+
+## Usage (target)
+
+```sh
+bansos-go start --bg     # daemon + dashboard on 127.0.0.1:17070
+bansos-go doctor
+bansos-go models
+bansos-go stop --all
+```
+
+Config lives in `~/.bansos/config.json`, format-compatible with the TS
+version. Autostart is supported on Linux (systemd user unit), macOS
+(launchd), and Windows (startup folder); **Android/Termux has no autostart**
+— start `bansos-go` manually in your Termux session.
+
+## Development
+
+```sh
+go build ./cmd/bansos-go
+go test ./...
+bun install && bun run build:ui   # dashboard (Bun, not npm)
+```
+
+Porting is done module by module with go-anything, parity-tested against
+the TS implementation. See [PORTING.md](PORTING.md).
+
+## License
+
+[GPL-3.0-only](LICENSE), same as the original bansos-router.
