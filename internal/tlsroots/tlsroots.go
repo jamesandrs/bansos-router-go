@@ -9,10 +9,14 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -85,34 +89,125 @@ func Install() {
 
 var publicResolvers = []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
 
+func isTermux() bool {
+	if os.Getenv("PREFIX") != "" {
+		return true
+	}
+	_, err := os.Stat("/data/data/com.termux/files/usr")
+	return err == nil
+}
+
+var dnsCache sync.Map // host -> []net.IP
+
+// resolveDoH queries DNS-over-HTTPS by IP (no DNS needed for the
+// resolver itself), Cloudflare then Google.
+func resolveDoH(ctx context.Context, host string) []net.IP {
+	if cached, ok := dnsCache.Load(host); ok {
+		return cached.([]net.IP)
+	}
+	endpoints := []struct{ ip, name, path string }{
+		{"1.1.1.1", "cloudflare-dns.com", "/dns-query"},
+		{"8.8.8.8", "dns.google", "/resolve"},
+	}
+	for _, ep := range endpoints {
+		for _, qtype := range []string{"A", "AAAA"} {
+			url := fmt.Sprintf("https://%s%s?name=%s&type=%s", ep.ip, ep.path, host, qtype)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			if err != nil {
+				continue
+			}
+			req.Host = ep.name
+			req.Header.Set("accept", "application/dns-json")
+			transport := &http.Transport{
+				DialContext:     (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+				TLSClientConfig: &tls.Config{ServerName: ep.name},
+			}
+			client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
+			res, err := client.Do(req)
+			if err != nil {
+				continue
+			}
+			data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+			_ = res.Body.Close()
+			var body struct {
+				Answer []struct {
+					Type int    `json:"type"`
+					Data string `json:"data"`
+				} `json:"Answer"`
+			}
+			if json.Unmarshal(data, &body) != nil {
+				continue
+			}
+			ips := []net.IP{}
+			for _, a := range body.Answer {
+				if ip := net.ParseIP(a.Data); ip != nil {
+					ips = append(ips, ip)
+				}
+			}
+			if len(ips) > 0 {
+				dnsCache.Store(host, ips)
+				return ips
+			}
+		}
+	}
+	return nil
+}
+
+func dialResolved(ctx context.Context, network, host, port string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	var lastErr error
+	for _, ip := range resolveDoH(ctx, host) {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	// public UDP DNS as second fallback
+	for _, server := range publicResolvers {
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				d := &net.Dialer{Timeout: 3 * time.Second}
+				return d.DialContext(ctx, "udp", server)
+			},
+		}
+		ips, err := resolver.LookupIP(ctx, "ip", host)
+		if err != nil {
+			continue
+		}
+		for _, ip := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("dns: no addresses for %s", host)
+}
+
 // DialContext is the DNS-fallback dialer for custom transports.
 func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil || net.ParseIP(host) != nil {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	if isTermux() {
+		// system resolver points at [::1]:53 and refuses; skip it
+		return dialResolved(ctx, network, host, port)
+	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	conn, err := dialer.DialContext(ctx, network, addr)
 	if err == nil {
 		return conn, nil
 	}
-	host, port, splitErr := net.SplitHostPort(addr)
-	if splitErr != nil || net.ParseIP(host) != nil {
-		return nil, err
-	}
-	for _, server := range publicResolvers {
-		resolver := &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				d := &net.Dialer{Timeout: 5 * time.Second}
-				return d.DialContext(ctx, "udp", server)
-			},
-		}
-		ips, lookupErr := resolver.LookupIP(ctx, "ip", host)
-		if lookupErr != nil || len(ips) == 0 {
-			continue
-		}
-		for _, ip := range ips {
-			if conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); dialErr == nil {
-				return conn, nil
-			}
-		}
+	if conn2, err2 := dialResolved(ctx, network, host, port); err2 == nil {
+		return conn2, nil
 	}
 	return nil, err
 }
