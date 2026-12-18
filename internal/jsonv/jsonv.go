@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"unicode/utf16"
 )
 
 type Kind int
@@ -284,3 +285,50 @@ func (m *Map[V]) Delete(key string) bool {
 	return true
 }
 func (m *Map[V]) Keys() []string { return append([]string{}, m.keys...) }
+
+// UTF-16 helpers matching JS string indexing.
+func Units(s string) []uint16 { return utf16.Encode([]rune(s)) }
+
+func SliceText(units []uint16, start, end int) string {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(units) {
+		end = len(units)
+	}
+	if start > end {
+		start = end
+	}
+	return string(utf16.Decode(units[start:end]))
+}
+
+func UTF16String(units []uint16) Value {
+	items := []Value{}
+	for _, u := range units {
+		items = append(items, Int(int64(u)))
+	}
+	return Object(Member{"$utf16", Array(items...)})
+}
+
+func StringUnits(v Value) ([]uint16, bool) {
+	if v.kind == KindString {
+		return Units(v.text), true
+	}
+	if arr, ok := v.Get("$utf16"); ok && arr.kind == KindArray {
+		units := []uint16{}
+		for _, item := range arr.arr {
+			if f, ok := item.AsFloat(); ok {
+				units = append(units, uint16(f))
+			}
+		}
+		return units, true
+	}
+	return nil, false
+}
+
+func String(v Value) (string, error) {
+	if units, ok := StringUnits(v); ok {
+		return SliceText(units, 0, len(units)), nil
+	}
+	return "", errors.New("not a string")
+}
