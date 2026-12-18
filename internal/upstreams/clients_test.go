@@ -115,7 +115,7 @@ func TestBuildUpstreamsOrder(t *testing.T) {
 		t.Error("local header wrong")
 	}
 	if _, ok := ups[4].FetchCatalog(context.Background()); ok {
-		t.Error("local catalog should report unreachable (TS TODO)")
+		t.Error("unreachable local catalog should report ok=false")
 	}
 	if got := ups[3].TransformRequestBody(map[string]any{"model": "ovh/x"}, ModelDef{ID: "ovh/x"})["model"]; got != "x" {
 		t.Errorf("ovh transform model = %v", got)

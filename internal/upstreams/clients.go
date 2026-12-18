@@ -17,7 +17,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -26,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jamesandrs/bansos-router-go/internal/cli"
 	"github.com/jamesandrs/bansos-router-go/internal/config"
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 	"github.com/jamesandrs/bansos-router-go/internal/protocols"
@@ -781,9 +781,7 @@ func (u *ovhUpstream) FetchCatalog(ctx context.Context) ([]ModelDef, bool) {
 
 // --- local (local.ts) ---
 
-// Local gateways are reached directly; relay egress is off. Their catalog
-// is not fetched yet (TS TODO): FetchCatalog reports unreachable so seeded
-// / last-known models stand.
+// Local gateways are reached directly; relay egress is off.
 type localUpstream struct {
 	client  *http.Client
 	name    string
@@ -806,8 +804,146 @@ func (u *localUpstream) RelayAllowed() bool   { return false }
 func (u *localUpstream) ChatURL() string      { return u.baseURL + "/chat/completions" }
 func (u *localUpstream) ResponsesURL() string { return "" }
 
-func (u *localUpstream) FetchCatalog(context.Context) ([]ModelDef, bool) {
-	return nil, false
+// FetchCatalog GETs {base}/models (the TS local.ts TODO, implemented
+// here) and maps OpenAI-shaped entries to ModelDef{Source: "local"}.
+// Unreachable, non-2xx, malformed or empty listings report ok=false so
+// last-known models stand.
+func (u *localUpstream) FetchCatalog(ctx context.Context) ([]ModelDef, bool) {
+	body, ok := fetchJSON(ctx, u.client, u.baseURL+"/models",
+		u.RequestHeaders(nil, nil), 10*time.Second)
+	if !ok {
+		return nil, false
+	}
+	entries := localCatalogEntries(body)
+	models := []ModelDef{}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		def, ok := localModel(entry)
+		if !ok || seen[def.ID] {
+			continue
+		}
+		seen[def.ID] = true
+		models = append(models, def)
+	}
+	if len(models) == 0 {
+		return nil, false
+	}
+	return models, true
+}
+
+// localCatalogEntries accepts {data:[...]} (OpenAI), {models:[...]}
+// (several local gateways) or a bare array.
+func localCatalogEntries(body jsonv.Value) []jsonv.Value {
+	if body.Kind() == jsonv.KindArray {
+		return body.Items()
+	}
+	for _, key := range []string{"data", "models"} {
+		if entries := jArray(body, key); entries != nil {
+			return entries
+		}
+	}
+	return nil
+}
+
+func localNumber(entry jsonv.Value, keys ...string) (float64, bool) {
+	for _, key := range keys {
+		if v := optProp(entry, key); !isNullish(v) {
+			if n := jsNumber(v); n > 0 {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func localBool(entry jsonv.Value, keys ...string) (bool, bool) {
+	for _, key := range keys {
+		if b, ok := optProp(entry, key).AsBool(); ok {
+			return b, true
+		}
+	}
+	return false, false
+}
+
+// localModel maps one /models entry. Unknown capacity defaults to the
+// llm7-like 128k context / 16k output; advertised fields win.
+func localModel(entry jsonv.Value) (ModelDef, bool) {
+	if id, ok := entry.AsString(); ok {
+		entry = jsonv.Object(member("id", jsonv.Str(id)))
+	}
+	id := jString(entry, "id")
+	if id == "" {
+		id = jString(entry, "name")
+	}
+	if id == "" {
+		id = jString(entry, "model")
+	}
+	if id == "" {
+		return ModelDef{}, false
+	}
+	// an embedding/rerank listing is not a chat model
+	kind := strings.ToLower(jString(entry, "type") + " " + jString(entry, "object"))
+	if strings.Contains(kind, "embed") || strings.Contains(kind, "rerank") {
+		return ModelDef{}, false
+	}
+	name := jString(entry, "name")
+	if name == "" {
+		name = jString(entry, "display_name")
+	}
+	if name == "" {
+		name = id
+	}
+	def := ModelDef{
+		ID: id, Name: name, Source: "local",
+		ContextWindow: 128_000, MaxTokens: 16_384, Input: []string{"text"},
+	}
+	limit := optProp(entry, "limit")
+	topProvider := optProp(entry, "top_provider")
+	if n, ok := localNumber(entry, "context_length", "context_window",
+		"contextWindow", "max_context_length", "max_model_len"); ok {
+		def.ContextWindow = int(n)
+	} else if n, ok := localNumber(limit, "context"); ok {
+		def.ContextWindow = int(n)
+	} else if n, ok := localNumber(topProvider, "context_length"); ok {
+		def.ContextWindow = int(n)
+	}
+	if n, ok := localNumber(entry, "max_completion_tokens",
+		"max_output_tokens", "max_tokens", "maxTokens"); ok {
+		def.MaxTokens = int(n)
+	} else if n, ok := localNumber(limit, "output"); ok {
+		def.MaxTokens = int(n)
+	} else if n, ok := localNumber(topProvider, "max_completion_tokens"); ok {
+		def.MaxTokens = int(n)
+	}
+	capabilities := optProp(entry, "capabilities")
+	if b, ok := localBool(entry, "reasoning"); ok {
+		def.Reasoning = b
+	} else if b, ok := localBool(capabilities, "reasoning"); ok {
+		def.Reasoning = b
+	}
+	if b, ok := localBool(capabilities, "tools"); ok {
+		def.SupportsTools = boolPtr(b)
+	} else if b, ok := localBool(entry, "tools_calling", "supports_tools"); ok {
+		def.SupportsTools = boolPtr(b)
+	}
+	vision, _ := localBool(capabilities, "vision")
+	modalities := jArray(optProp(entry, "modalities"), "input")
+	if modalities == nil {
+		modalities = jArray(optProp(entry, "architecture"), "input_modalities")
+	}
+	for _, item := range modalities {
+		if m, ok := item.AsString(); ok &&
+			(m == "image" || strings.HasPrefix(m, "image/")) {
+			vision = true
+		}
+	}
+	if strings.Contains(jString(optProp(entry, "architecture"), "modality"), "image") {
+		vision = true
+	}
+	if vision {
+		def.Input = []string{"text", "image"}
+	}
+	return def, true
 }
 
 func (u *localUpstream) RequestHeaders(*ModelDef, http.Header) map[string]string {
@@ -1061,7 +1197,7 @@ func loadZenIdentity() zenIdentity {
 
 // findLocalOpenCodeIdentity reads the newest session from opencode's own
 // sqlite db. TS tries bun:sqlite / node:sqlite then the sqlite3 CLI; Go
-// has no bundled sqlite, so only the CLI path is ported.
+// uses the pure-Go reader in internal/cli instead — no sqlite3 CLI.
 func findLocalOpenCodeIdentity() (zenIdentity, bool) {
 	home, _ := os.UserHomeDir()
 	candidates := []string{
@@ -1082,24 +1218,56 @@ func findLocalOpenCodeIdentity() (zenIdentity, bool) {
 	return zenIdentity{}, false
 }
 
+// queryOpenCodeDB is SELECT id, project_id FROM session_v2 ORDER BY
+// time_updated DESC LIMIT 1, falling back to session/time_created,
+// over the pure-Go SQLite reader.
 func queryOpenCodeDB(dbPath string) (zenIdentity, bool) {
-	queries := []string{
-		"SELECT id, project_id FROM session_v2 ORDER BY time_updated DESC LIMIT 1;",
-		"SELECT id, project_id FROM session ORDER BY time_created DESC LIMIT 1;",
-	}
-	for _, query := range queries {
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		out, err := exec.CommandContext(ctx, "sqlite3", "-readonly", dbPath, query).Output()
-		cancel()
+	for _, table := range []struct{ name, orderBy string }{
+		{"session_v2", "time_updated"},
+		{"session", "time_created"},
+	} {
+		rows, err := cli.SQLiteTableRows(dbPath, table.name)
 		if err != nil {
 			continue
 		}
-		parts := strings.Split(strings.TrimSpace(string(out)), "|")
-		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
-			return zenIdentity{Session: parts[0], Project: parts[1]}, true
+		var best *zenIdentity
+		var bestKey float64
+		var bestText string
+		for _, row := range rows {
+			id, project := row.Columns["id"], row.Columns["project_id"]
+			if id.Kind != "text" || project.Kind != "text" ||
+				id.Text == "" || project.Text == "" {
+				continue
+			}
+			key, text := sqliteOrderKey(row.Columns[table.orderBy])
+			if best == nil || key > bestKey ||
+				(key == bestKey && text > bestText) {
+				identity := zenIdentity{Session: id.Text, Project: project.Text}
+				best, bestKey, bestText = &identity, key, text
+			}
+		}
+		if best != nil {
+			return *best, true
 		}
 	}
 	return zenIdentity{}, false
+}
+
+// sqliteOrderKey ranks a time_updated/time_created cell: numeric cells
+// by value, text cells (ISO timestamps) lexicographically after them.
+func sqliteOrderKey(v cli.SQLiteValue) (float64, string) {
+	switch v.Kind {
+	case "int":
+		return float64(v.Int), ""
+	case "float":
+		return v.Float, ""
+	case "text":
+		if n, err := strconv.ParseFloat(v.Text, 64); err == nil {
+			return n, ""
+		}
+		return 0, v.Text
+	}
+	return 0, ""
 }
 
 var (

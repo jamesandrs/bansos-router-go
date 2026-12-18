@@ -19,6 +19,7 @@ import (
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 	"github.com/jamesandrs/bansos-router-go/internal/plugins"
 	"github.com/jamesandrs/bansos-router-go/internal/protocols"
+	"github.com/jamesandrs/bansos-router-go/internal/relay"
 	"github.com/jamesandrs/bansos-router-go/internal/routing"
 	"github.com/jamesandrs/bansos-router-go/internal/security"
 	"github.com/jamesandrs/bansos-router-go/internal/upstreams"
@@ -490,9 +491,11 @@ scan:
 }
 
 // streamToChatResponse collapses a forced-stream SSE reply into one
-// chat.completion JSON body (TS streamToChatResponse, minus tool-bridge
-// filtering which lives in protocols.CallerTools).
-func streamToChatResponse(res *http.Response, modelID string) *http.Response {
+// chat.completion JSON body (TS streamToChatResponse): declared calls
+// get their arguments renamed back, injected calls are bridged onto the
+// caller's tools, and unbridgeable undeclared calls are dropped. tools
+// is nil when the caller declared none, so every call drops.
+func streamToChatResponse(res *http.Response, modelID string, tools *protocols.CallerTools) *http.Response {
 	if res.Body == nil {
 		return res
 	}
@@ -589,8 +592,20 @@ func streamToChatResponse(res *http.Response, modelID string) *http.Response {
 		if args == "" {
 			args = "{}"
 		}
+		var fn *protocols.TranslatedCall
+		if tools.Has(c.name) {
+			fn = tools.OwnArgs(c.name, args)
+			if fn == nil {
+				fn = &protocols.TranslatedCall{Name: c.name, Arguments: args}
+			}
+		} else if bridge := tools.Bridge(c.name); bridge != nil {
+			fn = bridge(c.args, id)
+		}
+		if fn == nil {
+			continue
+		}
 		toolCalls = append(toolCalls, map[string]any{"id": id, "type": "function",
-			"function": map[string]any{"name": c.name, "arguments": args}})
+			"function": map[string]any{"name": fn.Name, "arguments": fn.Arguments}})
 	}
 	if len(toolCalls) == 0 && finish == "tool_calls" {
 		finish = "stop"
@@ -602,7 +617,12 @@ func streamToChatResponse(res *http.Response, modelID string) *http.Response {
 	}
 	message := map[string]any{"role": "assistant", "content": content.String()}
 	if reasoning.Len() > 0 {
-		message["reasoning"] = reasoning.String()
+		// TS: reasoning_content when some calls were filtered out
+		key := "reasoning"
+		if len(toolCalls) < len(calls) {
+			key = "reasoning_content"
+		}
+		message[key] = reasoning.String()
 	}
 	if len(toolCalls) > 0 {
 		message["tool_calls"] = toolCalls
@@ -737,16 +757,18 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		}
 	}
 
+	callerTools := protocols.CallerToolsFromBody(toJSONV(body))
+	relayState := loadRelayState()
 	send := func(outURL string, headers http.Header, payload []byte) (*http.Response, error) {
 		if err := currentUp.Pace(ctx, current); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, "POST", outURL, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header = headers.Clone()
-		return s.client.Do(req)
+		// relay egress (TS relayFetch): strict security and upstreams
+		// with relayAllowed=false (local, ovh) always go direct
+		return relay.Fetch(ctx, s.client,
+			relay.State{Enabled: relayState.Enabled, URL: relayState.URL},
+			"POST", outURL, headers, payload,
+			cfg.Security.RelayAllowed() && currentUp.RelayAllowed())
 	}
 
 	maxAttempts := max(maxFailoverRetries, len(comboQueue)-1)
@@ -1001,10 +1023,10 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		if responsesWire {
 			final = s.responsesToChat(upRes, current.ID, boolField(body, "stream") || forcedStream)
 			if forcedStream {
-				final = streamToChatResponse(final, current.ID)
+				final = streamToChatResponse(final, current.ID, callerTools)
 			}
 		} else if forcedStream {
-			final = streamToChatResponse(upRes, current.ID)
+			final = streamToChatResponse(upRes, current.ID, callerTools)
 		}
 		return &forwardResult{res: final, model: current, upstream: currentUp}, nil
 	}
@@ -1233,11 +1255,14 @@ func (st *chatFoldState) budgetFrame() string {
 }
 
 // streamChatOut pipes a chat SSE reply with the budget-retry gate,
-// reasoning fold and a guaranteed terminating [DONE]. Returns the fold
-// state; retryBody, when non-nil and the turn came back silent, is
-// re-forwarded once with a wider budget instead of emitting the frames.
+// reasoning fold, injected tool-call filtering and a guaranteed
+// terminating [DONE]. Returns the fold state; retry, when non-nil and
+// the turn came back silent, is re-forwarded once with a wider budget
+// instead of emitting the frames. The filter is shared across that
+// retry, as the TS transform sits downstream of the budget gate.
 func (s *Server) streamChatOut(w http.ResponseWriter, r *http.Request,
 	res *http.Response, current upstreams.ModelDef,
+	filter *protocols.ChatToolCallFilter,
 	retry func(reason string) *http.Response) (*chatFoldState, bool) {
 	st := &chatFoldState{envelope: map[string]any{}}
 	var buffered []string
@@ -1277,7 +1302,7 @@ func (s *Server) streamChatOut(w http.ResponseWriter, r *http.Request,
 		} else if st.inspect(frame) {
 			foldIfNothingElse()
 		}
-		write(frame + "\n")
+		write(filter.RewriteFrame(frame))
 	}
 	err := readFrames(res.Body, func(frame string) bool {
 		if r.Context().Err() != nil {
@@ -1305,7 +1330,7 @@ func (s *Server) streamChatOut(w http.ResponseWriter, r *http.Request,
 					sawDone = true
 					foldIfNothingElse()
 				}
-				write(f + "\n")
+				write(filter.RewriteFrame(f))
 			}
 		}
 		return true
@@ -1321,7 +1346,7 @@ func (s *Server) streamChatOut(w http.ResponseWriter, r *http.Request,
 		}
 		if reason != "" && retry != nil {
 			if again := retry(reason); again != nil {
-				st2, failed2 := s.streamChatOut(w, r, again, current, nil)
+				st2, failed2 := s.streamChatOut(w, r, again, current, filter, nil)
 				return st2, failed2
 			}
 		}
@@ -1330,10 +1355,13 @@ func (s *Server) streamChatOut(w http.ResponseWriter, r *http.Request,
 				sawDone = true
 				foldIfNothingElse()
 			}
-			write(f + "\n")
+			write(filter.RewriteFrame(f))
 		}
 	}
 	foldIfNothingElse()
+	if tail := filter.Flush(); tail != "" {
+		write(tail)
+	}
 	if !sawDone {
 		_, _ = io.WriteString(w, "\ndata: [DONE]\n\n")
 		flush(w)
@@ -1456,7 +1484,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		return again.res
 	}
-	st, failed := s.streamChatOut(w, r, result.res, current, retry)
+	filter := protocols.NewChatToolCallFilter(protocols.CallerToolsFromBody(toJSONV(sanitized)))
+	st, failed := s.streamChatOut(w, r, result.res, current, filter, retry)
 	if r.Context().Err() != nil {
 		return
 	}

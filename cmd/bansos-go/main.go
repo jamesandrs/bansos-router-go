@@ -26,6 +26,7 @@ import (
 	"github.com/jamesandrs/bansos-router-go/internal/logger"
 	"github.com/jamesandrs/bansos-router-go/internal/security"
 	"github.com/jamesandrs/bansos-router-go/internal/server"
+	"github.com/jamesandrs/bansos-router-go/internal/setup"
 	"github.com/jamesandrs/bansos-router-go/internal/state"
 )
 
@@ -118,7 +119,8 @@ Commands:
   start       start the daemon (--bg = detached)
   stop        stop the daemon started here (--all for every daemon)
   restart     restart the daemon
-  setup       write harness config files (omp)
+  setup       write harness config files: setup <harness...> [--model M | --models a,b | --upstream u] [--dry-run] [--undo]
+              harnesses: claude-code aider opencode codex hermes goose openclaw jcode 9router continue cline omp dsh
   status      daemon status
   models      list live catalog
   ping        probe health and latency of model(s)
@@ -777,61 +779,109 @@ func runDoctor(jsonOut bool) int {
 }
 
 func runSetup(args []string) int {
+	var harnesses []string
+	opts := setup.Options{BaseURL: baseURL() + "/v1"}
+	splitList := func(v string) []string {
+		var out []string
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+		return out
+	}
 	undo := false
-	var harness string
-	for _, a := range args {
-		if a == "--undo" {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, value, hasValue := a, "", false
+		if j := strings.Index(a, "="); strings.HasPrefix(a, "--") && j > 0 {
+			name, value, hasValue = a[:j], a[j+1:], true
+		}
+		next := func() (string, bool) {
+			if hasValue {
+				return value, true
+			}
+			i++
+			if i >= len(args) {
+				fmt.Fprintf(os.Stderr, "bansos-go setup: %s needs a value\n", name)
+				return "", false
+			}
+			return args[i], true
+		}
+		switch name {
+		case "--model":
+			v, ok := next()
+			if !ok {
+				return 1
+			}
+			opts.Model = v
+		case "--models":
+			v, ok := next()
+			if !ok {
+				return 1
+			}
+			opts.Models = append(opts.Models, splitList(v)...)
+		case "--upstream", "--upstreams":
+			v, ok := next()
+			if !ok {
+				return 1
+			}
+			opts.Upstreams = append(opts.Upstreams, splitList(v)...)
+		case "--dry-run":
+			opts.DryRun = true
+		case "--undo":
 			undo = true
-		} else {
-			harness = a
-		}
-	}
-	if harness != "omp" && harness != "" {
-		fmt.Fprintf(os.Stderr, "bansos-go setup: harness %q not wired yet in the Go port (omp is); use the TS release or the omp marketplace plugin\n", harness)
-		return 1
-	}
-	home, _ := os.UserHomeDir()
-	file := filepath.Join(home, ".omp", "agent", "models.yml")
-	if undo {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			fmt.Println("nothing to undo")
+		case "--help", "-h":
+			fmt.Printf("usage: bansos-go setup <harness...> [--model M | --models a,b | --upstream u] [--dry-run] [--undo]\nharnesses: %s\n", strings.Join(setup.IDs(), " "))
 			return 0
-		}
-		lines := strings.Split(string(data), "\n")
-		var kept []string
-		skip := false
-		for _, l := range lines {
-			if strings.HasPrefix(l, "  bansos:") {
-				skip = true
-				continue
+		default:
+			if strings.HasPrefix(a, "-") {
+				fmt.Fprintf(os.Stderr, "bansos-go setup: unknown flag %q\n", a)
+				return 1
 			}
-			if skip && (strings.HasPrefix(l, "    ") || strings.HasPrefix(l, "      ")) {
-				continue
-			}
-			skip = false
-			kept = append(kept, l)
+			harnesses = append(harnesses, a)
 		}
-		_ = os.WriteFile(file, []byte(strings.Join(kept, "\n")), 0o644)
-		fmt.Printf("removed bansos provider from %s\n", file)
-		return 0
 	}
-	_ = os.MkdirAll(filepath.Dir(file), 0o755)
-	existing, _ := os.ReadFile(file)
-	block := fmt.Sprintf("providers:\n  bansos:\n    baseUrl: %s/v1\n    api: openai-completions\n    discovery:\n      type: openai-models-list\n", baseURL())
-	content := string(existing)
-	if strings.Contains(content, "  bansos:") {
-		fmt.Printf("bansos provider already in %s (note: discovery cannot convey max thinking effort; prefer the pi-bansos-router marketplace plugin)\n", file)
-		return 0
-	}
-	if content != "" && !strings.HasSuffix(content, "\n") {
-		content += "\n"
-	}
-	if err := os.WriteFile(file, []byte(content+block), 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	if len(harnesses) == 0 {
+		fmt.Fprintf(os.Stderr, "bansos-go setup: specify at least one harness (%s)\n", strings.Join(setup.IDs(), ", "))
 		return 1
 	}
-	fmt.Printf("wrote bansos provider to %s (note: discovery cannot convey max thinking effort; prefer the pi-bansos-router marketplace plugin)\n", file)
+	symbols := map[string]string{"ok": "✓", "removed": "✗", "skip": "·", "error": "✗"}
+	failed := 0
+	for _, id := range harnesses {
+		info, ok := setup.Lookup(id)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "bansos-go setup: unknown harness %q (supported: %s)\n", id, strings.Join(setup.IDs(), ", "))
+			failed++
+			continue
+		}
+		fmt.Printf("\n%s (%s):\n", info.Name, info.Wire)
+		var result setup.Result
+		var err error
+		if undo {
+			result, err = setup.Undo(id, opts)
+		} else {
+			result, err = setup.Apply(id, opts)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "bansos-go setup: %v\n", err)
+			failed++
+			continue
+		}
+		for _, line := range result.Lines {
+			if line.Kind == "info" {
+				fmt.Println(line.Text)
+			} else if line.Kind == "error" {
+				fmt.Fprintf(os.Stderr, "  %s %s\n", symbols[line.Kind], line.Text)
+			} else {
+				fmt.Printf("  %s %s\n", symbols[line.Kind], line.Text)
+			}
+		}
+		failed += result.Failures
+	}
+	if failed > 0 {
+		return 1
+	}
 	return 0
 }
 

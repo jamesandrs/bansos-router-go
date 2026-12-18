@@ -9,19 +9,25 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jamesandrs/bansos-router-go/internal/activity"
+	"github.com/jamesandrs/bansos-router-go/internal/adapters"
+	"github.com/jamesandrs/bansos-router-go/internal/autostart"
 	"github.com/jamesandrs/bansos-router-go/internal/catalog"
+	"github.com/jamesandrs/bansos-router-go/internal/cli"
 	"github.com/jamesandrs/bansos-router-go/internal/config"
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 	"github.com/jamesandrs/bansos-router-go/internal/plugins"
 	"github.com/jamesandrs/bansos-router-go/internal/routing"
 	"github.com/jamesandrs/bansos-router-go/internal/security"
+	"github.com/jamesandrs/bansos-router-go/internal/setup"
 	"github.com/jamesandrs/bansos-router-go/internal/state"
+	"github.com/jamesandrs/bansos-router-go/internal/upstreams"
 )
 
 // ---- /bansos/config settings view + save (TS admin.ts) ----
@@ -90,9 +96,9 @@ func (s *Server) configView() map[string]any {
 		"path": s.configFile, "exists": statErr == nil, "invalid": invalid,
 		"warnings": warnings, "saved": settingsView(saved), "running": settingsView(running),
 		"upstreams": orEmpty(s.Catalog().UpstreamIDs()),
-		"flags": map[string]any{"port": false, "bind": false,
+		"flags": map[string]any{"port": s.portFlag, "bind": s.bindFlag,
 			"unsafeAllowNonLoopback": s.unsafe},
-		"restartRequired": restartRequired, "canRestart": false,
+		"restartRequired": restartRequired, "canRestart": s.restartHook != nil,
 	}
 }
 
@@ -392,7 +398,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 		status, out := s.saveConfig(body)
 		s.sendJSON(w, r, status, out, nil)
 	case path == "/bansos/restart" && method == "POST":
-		s.sendJSON(w, r, 501, errBody("this daemon cannot restart itself"), nil)
+		s.handleRestart(w, r)
 	case path == "/bansos/logs" && method == "GET":
 		max := 200
 		if n, err := strconv.Atoi(r.URL.Query().Get("lines")); err == nil && n > 0 {
@@ -401,13 +407,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 		file := config.LogFile()
 		s.sendJSON(w, r, 200, map[string]any{"path": file, "lines": tailLines(file, max)}, nil)
 	case path == "/bansos/doctor" && method == "GET":
-		warnings, _ := state.LoadConfigWarnings(jsonv.Str(s.configFile))
-		if warnings == nil {
-			warnings = []string{}
-		}
-		s.sendJSON(w, r, 200, map[string]any{
-			"version": s.version, "update": nil, "configWarnings": warnings,
-			"security": securityView(s.Config().Security), "harnesses": []any{}}, nil)
+		s.handleDoctor(w, r)
 	case path == "/bansos/activity/clear" && method == "POST":
 		_ = s.act.Clear()
 		s.sendJSON(w, r, 200, map[string]any{"ok": true, "cleared": true}, nil)
@@ -421,9 +421,84 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 		}
 		status, out := s.restoreBackup(body)
 		s.sendJSON(w, r, status, out, nil)
-	case path == "/bansos/autostart" || path == "/bansos/adapters/apply":
-		// autostart + harness setup writers live in cli/adapters units
-		s.sendJSON(w, r, 501, errBody("not implemented in this build"), nil)
+	case path == "/bansos/adapters" && method == "GET":
+		statusByID := map[string]string{}
+		if statuses, err := s.harnessStatuses(); err == nil {
+			for _, h := range statuses {
+				idv, _ := h.Get("id")
+				stv, _ := h.Get("status")
+				id, _ := idv.AsString()
+				st, _ := stv.AsString()
+				statusByID[id] = st
+			}
+		}
+		out := []map[string]any{}
+		for _, info := range setup.Harnesses() {
+			status := statusByID[info.ID]
+			if status == "" {
+				status = "missing"
+			}
+			out = append(out, map[string]any{"id": info.ID, "name": info.Name,
+				"wire": info.Wire, "modelMode": info.ModelMode,
+				"configPaths": info.ConfigPaths, "status": status})
+		}
+		s.sendJSON(w, r, 200, out, nil)
+	case path == "/bansos/adapters/render" && method == "GET":
+		q := r.URL.Query()
+		id := q.Get("id")
+		if id == "" {
+			s.sendJSON(w, r, 400, errBody("missing adapter id query parameter"), nil)
+			return
+		}
+		info, writes, err := setup.Render(id, setup.Options{
+			BaseURL: setupBaseURL(s.runningBind(), s.runningPort()),
+			Model:   q.Get("model"), Models: q["models"], Upstreams: q["upstream"],
+			Pool: s.Catalog().ServableModels()})
+		if err != nil {
+			s.sendJSON(w, r, 404, errBody(fmt.Sprintf("adapter %q not found", id)), nil)
+			return
+		}
+		config := []map[string]any{}
+		for _, wr := range writes {
+			config = append(config, map[string]any{"path": wr.Path, "content": wr.Content, "mode": wr.Mode})
+		}
+		s.sendJSON(w, r, 200, map[string]any{"id": info.ID, "name": info.Name, "wire": info.Wire, "config": config}, nil)
+	case path == "/bansos/autostart" && method == "GET":
+		s.sendJSON(w, r, 200, autostart.GetStatus(s.autostart()), nil)
+	case path == "/bansos/autostart" && method == "POST":
+		body, ok := readJSON()
+		if !ok {
+			badJSON()
+			return
+		}
+		rec, _ := isRecord(body)
+		enabled, isBool := rec["enabled"].(bool)
+		if !isBool {
+			s.sendJSON(w, r, 400, errBody("enabled must be true or false"), nil)
+			return
+		}
+		// startNow=false: this daemon already runs, so the service
+		// takes over at next login instead of racing it for the port
+		var st autostart.Status
+		var err error
+		if enabled {
+			st, err = autostart.Enable(false, s.autostart())
+		} else {
+			st = autostart.Disable(s.autostart())
+		}
+		if err != nil {
+			s.sendJSON(w, r, 409, errBody(err.Error()), nil)
+			return
+		}
+		s.sendJSON(w, r, 200, st, nil)
+	case path == "/bansos/adapters/apply" && method == "POST":
+		body, ok := readJSON()
+		if !ok {
+			badJSON()
+			return
+		}
+		status, out := s.applySetup(body)
+		s.sendJSON(w, r, status, out, nil)
 	default:
 		s.sendJSON(w, r, 405, errBody("method not allowed"), nil)
 	}
@@ -462,6 +537,447 @@ func tailLines(file string, max int) []string {
 		lines = []string{}
 	}
 	return lines
+}
+
+// ---- restart / doctor / autostart / adapters-apply (gaps B) ----
+// Hand-ported from TS admin.ts (restart/doctor/autostart/applySetup),
+// cli/autostart.ts and cli/doctor.ts; go-anything refused those units
+// (function members). See docs/go-anything/gaps-admin-doctor.md.
+
+// jsonvAny converts a go-anything jsonv.Value to plain JSON data.
+func jsonvAny(v jsonv.Value) any {
+	var out any
+	if json.Unmarshal([]byte(v.String()), &out) != nil {
+		return nil
+	}
+	return out
+}
+
+// runningPort is the port this daemon was asked to bind (the actual
+// bound port can differ after main's busy-port increment, which the
+// server is not told about).
+func (s *Server) runningPort() int {
+	if s.requestedPort != 0 {
+		return s.requestedPort
+	}
+	return s.Config().Port
+}
+
+func (s *Server) runningBind() string {
+	if s.bindFlag && s.flagBind != "" {
+		return s.flagBind
+	}
+	return s.Config().Bind
+}
+
+type daemonFlags struct {
+	port    int
+	hasPort bool
+	bind    string
+	hasBind bool
+	unsafe  bool
+}
+
+// daemonArgv reports whether this process was started as the daemon
+// (`bansos-go daemon ...` or foreground `bansos-go start ...`, which
+// runDaemon serves in-process) and which port/bind flags pinned it.
+func daemonArgv() (daemonFlags, bool) {
+	var d daemonFlags
+	if len(os.Args) < 2 || (os.Args[1] != "daemon" && os.Args[1] != "start") {
+		return d, false
+	}
+	args := os.Args[2:]
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--port", "-p":
+			if i+1 < len(args) {
+				if n, err := strconv.Atoi(args[i+1]); err == nil {
+					d.port, d.hasPort = n, true
+				}
+				i++
+			}
+		case "--bind":
+			if i+1 < len(args) {
+				d.bind, d.hasBind = args[i+1], true
+				i++
+			}
+		case "--unsafe-allow-non-loopback":
+			d.unsafe = true
+		}
+	}
+	return d, true
+}
+
+// reExecDaemon is the default restart hook: replace this process with
+// a fresh daemon. Flag-pinned port/bind are re-passed; otherwise they
+// are omitted so the new process adopts the saved config (TS restart
+// boots loadConfig()). --bg-child skips the already-running probe.
+func (s *Server) reExecDaemon(d daemonFlags) {
+	exe, err := os.Executable()
+	if err != nil {
+		s.logError("restart failed: "+err.Error(), nil)
+		return
+	}
+	args := []string{exe, "daemon"}
+	if d.hasPort {
+		args = append(args, "--port", strconv.Itoa(d.port))
+	}
+	if d.hasBind {
+		args = append(args, "--bind", d.bind)
+	}
+	if d.unsafe {
+		args = append(args, "--unsafe-allow-non-loopback")
+	}
+	args = append(args, "--bg-child")
+	s.logInfo("restarting with the saved config", nil)
+	if err := execSelf(exe, args, os.Environ()); err != nil {
+		// exec failed: this process (and its listener) is untouched
+		s.logError("restart failed: "+err.Error(), nil)
+	}
+}
+
+func portFree(port int, bind string) bool {
+	ln, err := net.Listen("tcp", net.JoinHostPort(bind, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// handleRestart mirrors TS POST /bansos/restart: 501 without a hook,
+// 409 when moving to a saved port/bind that is already taken, else
+// 202 {restarting, port, bind} and the hook runs after the response.
+func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	hook := s.restartHook
+	if hook == nil {
+		s.sendJSON(w, r, 501, errBody("this daemon cannot restart itself"), nil)
+		return
+	}
+	saved, _ := config.Load(s.configFile)
+	requested := s.runningPort()
+	port := saved.Port
+	if s.portFlag {
+		port = requested
+	}
+	bind := saved.Bind
+	if s.bindFlag {
+		bind = s.runningBind()
+	}
+	moving := port != requested || bind != s.runningBind()
+	if moving && !portFree(port, bind) {
+		s.sendJSON(w, r, 409, errBody(fmt.Sprintf(
+			"port %d on %s is already in use; pick another port and save again", port, bind)), nil)
+		return
+	}
+	outPort := s.runningPort()
+	if moving {
+		outPort = port
+	}
+	s.sendJSON(w, r, 202, map[string]any{
+		"restarting": true, "port": outPort, "bind": bind}, nil)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	// after-response, like TS AdminResult.after; dedupe rapid posts
+	s.mu.Lock()
+	if s.restarting {
+		s.mu.Unlock()
+		return
+	}
+	s.restarting = true
+	s.mu.Unlock()
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		defer func() {
+			s.mu.Lock()
+			s.restarting = false
+			s.mu.Unlock()
+		}()
+		hook()
+	}()
+}
+
+func (s *Server) autostart() autostart.Env {
+	if s.autostartEnv != nil {
+		return *s.autostartEnv
+	}
+	return autostart.DefaultEnv()
+}
+
+// handleDoctor mirrors TS GET /bansos/doctor.
+func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
+	warnings, _ := state.LoadConfigWarnings(jsonv.Str(s.configFile))
+	if warnings == nil {
+		warnings = []string{}
+	}
+	var updateInfo any
+	if info, err := s.checkUpdate(); err == nil {
+		updateInfo = jsonvAny(info)
+	} else {
+		s.logWarn("update check failed: "+err.Error(), nil)
+	}
+	harnesses := []any{}
+	if statuses, err := s.harnessStatuses(); err == nil {
+		for _, h := range statuses {
+			harnesses = append(harnesses, jsonvAny(h))
+		}
+	}
+	s.sendJSON(w, r, 200, map[string]any{
+		"version": s.version, "update": updateInfo, "configWarnings": warnings,
+		"security": securityView(s.Config().Security), "harnesses": harnesses}, nil)
+}
+
+// SetupLine is TS SetupLine (src/cli/setup.ts).
+type SetupLine struct {
+	Kind string `json:"kind"` // ok | removed | skip | error
+	Text string `json:"text"`
+}
+
+// SetupRequest is a validated POST /bansos/adapters/apply, ready for a
+// setup engine. Context is adapters.BuildSetupContext's result.
+type SetupRequest struct {
+	ID        string
+	Undo      bool
+	Model     string
+	Models    []string
+	Upstreams []string
+	BaseURL   string
+	Servable  []upstreams.ModelDef
+	Context   jsonv.Value
+}
+
+// ApplySetupHook, when set, overrides the built-in internal/setup
+// engine (tests). While nil, setup.Apply/Undo handle all harnesses.
+var ApplySetupHook func(SetupRequest) (lines []SetupLine, failed int, err error)
+
+// knownHarnessIDs mirrors the adapter table in internal/cli
+// (doctor.ts ADAPTERS order); unknown ids 404 like TS findAdapter.
+var knownHarnessIDs = []string{
+	"claude-code", "aider", "opencode", "codex", "hermes", "goose",
+	"openclaw", "jcode", "9router", "continue", "cline", "omp", "dsh",
+}
+
+func setupBaseURL(bind string, port int) string {
+	host := bind
+	if bind == "0.0.0.0" || bind == "::" || bind == "localhost" || isLoopbackHost(bind) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/v1"
+}
+
+// applySetup mirrors TS applySetup validation + response shape.
+func (s *Server) applySetup(body any) (int, map[string]any) {
+	rec, ok := isRecord(body)
+	id, isStr := rec["id"].(string)
+	if !ok || !isStr {
+		// task-level alias: {harness: "omp"} means {id: "omp"}
+		if h, hOK := rec["harness"].(string); ok && hOK {
+			id, isStr = h, true
+		} else {
+			return 400, errBody("missing harness id")
+		}
+	}
+	known := false
+	for _, k := range knownHarnessIDs {
+		if k == id {
+			known = true
+		}
+	}
+	if !known {
+		return 404, errBody(fmt.Sprintf("harness %q not found", id))
+	}
+	cat := s.Catalog()
+	model := ""
+	if raw, present := rec["model"]; present && raw != "" {
+		def, found := upstreams.ModelDef{}, false
+		if str, isStr := raw.(string); isStr {
+			def, found = cat.Resolve(str)
+		}
+		if !found {
+			return 400, errBody(fmt.Sprintf("unknown model: %v", raw))
+		}
+		servable := false
+		for _, m := range cat.ServableModels() {
+			if m.ID == def.ID && m.Source == def.Source {
+				servable = true
+			}
+		}
+		if !servable {
+			return 400, errBody(fmt.Sprintf(
+				"model %s is served by %s, which strict mode blocks", def.ID, def.Source))
+		}
+		model = raw.(string)
+	}
+	list := func(key string) ([]string, bool) {
+		v, present := rec[key]
+		if !present {
+			return []string{}, true
+		}
+		items, isList := v.([]any)
+		if !isList {
+			return nil, false
+		}
+		out := []string{}
+		for _, item := range items {
+			str, isStr := item.(string)
+			if !isStr {
+				return nil, false
+			}
+			out = append(out, str)
+		}
+		return out, true
+	}
+	models, okModels := list("models")
+	upstreamIDs, okUpstreams := list("upstreams")
+	if !okModels || !okUpstreams {
+		return 400, errBody("models and upstreams must be lists of ids")
+	}
+	servable := cat.ServableModels()
+	pool := make([]jsonv.Value, len(servable))
+	for i, m := range servable {
+		input := make([]jsonv.Value, len(m.Input))
+		for j, in := range m.Input {
+			input[j] = jsonv.Str(in)
+		}
+		pool[i] = jsonv.Object(
+			jsonv.Member{Key: "id", Value: jsonv.Str(m.ID)},
+			jsonv.Member{Key: "source", Value: jsonv.Str(m.Source)},
+			jsonv.Member{Key: "contextWindow", Value: jsonv.Int(int64(m.ContextWindow))},
+			jsonv.Member{Key: "maxTokens", Value: jsonv.Int(int64(m.MaxTokens))},
+			jsonv.Member{Key: "input", Value: jsonv.Array(input...)},
+			jsonv.Member{Key: "reasoning", Value: jsonv.Bool(m.Reasoning)},
+			jsonv.Member{Key: "paid", Value: jsonv.Bool(m.Paid)},
+		)
+	}
+	strList := func(items []string) jsonv.Value {
+		vals := make([]jsonv.Value, len(items))
+		for i, item := range items {
+			vals[i] = jsonv.Str(item)
+		}
+		return jsonv.Array(vals...)
+	}
+	pick := []jsonv.Member{
+		{Key: "models", Value: strList(models)},
+		{Key: "upstreams", Value: strList(upstreamIDs)},
+	}
+	if model != "" {
+		pick = append(pick, jsonv.Member{Key: "model", Value: jsonv.Str(model)})
+	}
+	baseURL := setupBaseURL(s.runningBind(), s.runningPort())
+	ctx, err := adapters.BuildSetupContext(baseURL, pool, jsonv.Object(pick...))
+	if err != nil {
+		return 500, errBody(err.Error())
+	}
+	if msg, isErr := ctx.Get("error"); isErr {
+		text, _ := msg.AsString()
+		return 400, errBody(text)
+	}
+	req := SetupRequest{
+		ID: id, Undo: rec["undo"] == true, Model: model,
+		Models: models, Upstreams: upstreamIDs,
+		BaseURL: baseURL, Servable: servable, Context: ctx,
+	}
+	lines := []SetupLine{}
+	failed := 0
+	switch {
+	case ApplySetupHook != nil:
+		var hookErr error
+		lines, failed, hookErr = ApplySetupHook(req)
+		if hookErr != nil {
+			lines = append(lines, SetupLine{Kind: "error", Text: hookErr.Error()})
+			failed++
+		}
+	default:
+		opts := setup.Options{BaseURL: req.BaseURL, Model: req.Model,
+			Models: req.Models, Upstreams: req.Upstreams, Pool: req.Servable}
+		var res setup.Result
+		var setupErr error
+		if req.Undo {
+			res, setupErr = setup.Undo(id, opts)
+		} else {
+			res, setupErr = setup.Apply(id, opts)
+		}
+		for _, l := range res.Lines {
+			lines = append(lines, SetupLine{Kind: l.Kind, Text: l.Text})
+		}
+		failed = res.Failures
+		if setupErr != nil {
+			lines = append(lines, SetupLine{Kind: "error", Text: setupErr.Error()})
+			failed++
+		}
+	}
+	if lines == nil {
+		lines = []SetupLine{}
+	}
+	var harness any
+	if statuses, err := s.harnessStatuses(); err == nil {
+		for _, h := range statuses {
+			if hid, ok := h.Get("id"); ok {
+				if str, isStr := hid.AsString(); isStr && str == id {
+					harness = jsonvAny(h)
+				}
+			}
+		}
+	}
+	return 200, map[string]any{"ok": failed == 0, "lines": lines, "harness": harness}
+}
+
+func homeDir() string {
+	if h := os.Getenv("HOME"); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// ompSetup is the minimal built-in writer: TS ompAdapter render +
+// applyYamlBlockWrite / removeBlock via internal/cli, on
+// ~/.omp/agent/models.yml. Discovery mode, so no model list is baked in.
+func ompSetup(req SetupRequest) ([]SetupLine, int) {
+	const display = "~/.omp/agent/models.yml"
+	full := filepath.Join(homeDir(), ".omp", "agent", "models.yml")
+	markers := jsonv.Array(
+		jsonv.Str("# bansos-router:start"), jsonv.Str("# bansos-router:end"))
+	existing, readErr := os.ReadFile(full)
+	if req.Undo {
+		if readErr != nil {
+			return []SetupLine{}, 0
+		}
+		out, err := cli.RemoveBlock(string(existing), markers)
+		if err != nil {
+			return []SetupLine{{Kind: "error", Text: err.Error()}}, 1
+		}
+		if out == string(existing) {
+			return []SetupLine{{Kind: "skip", Text: display + ": no bansos block found"}}, 0
+		}
+		if err := os.WriteFile(full, []byte(out), 0o644); err != nil {
+			return []SetupLine{{Kind: "error", Text: err.Error()}}, 1
+		}
+		return []SetupLine{{Kind: "removed", Text: display + ": bansos block removed"}}, 0
+	}
+	child := strings.Join([]string{
+		"bansos:",
+		"  name: bansos-router",
+		`  baseUrl: "` + req.BaseURL + `"`,
+		"  apiKey: bansos",
+		"  api: openai-completions",
+		"  discovery:",
+		"    type: openai-models-list",
+		"    timeoutMs: 15000",
+		"",
+	}, "\n")
+	content, err := cli.ApplyYamlBlockWrite(string(existing), child, markers, "providers")
+	if err != nil {
+		return []SetupLine{{Kind: "error", Text: display + ": " + err.Error()}}, 1
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return []SetupLine{{Kind: "error", Text: err.Error()}}, 1
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		return []SetupLine{{Kind: "error", Text: err.Error()}}, 1
+	}
+	return []SetupLine{{Kind: "ok", Text: "wrote " + display}}, 0
 }
 
 // ---- backup / restore ----
@@ -558,7 +1074,7 @@ func (s *Server) restoreBackup(body any) (int, map[string]any) {
 }
 
 // ---- relay state / probe ----
-// NOTE: relay egress forwarding is not wired into forward() yet; state
+// Relay egress forwarding is wired into forward() (internal/relay); state
 // and probe behave as TS, requests still go direct.
 
 type relayEntry struct {

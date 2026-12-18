@@ -23,12 +23,15 @@ import (
 	"time"
 
 	"github.com/jamesandrs/bansos-router-go/internal/activity"
+	"github.com/jamesandrs/bansos-router-go/internal/autostart"
 	"github.com/jamesandrs/bansos-router-go/internal/catalog"
+	"github.com/jamesandrs/bansos-router-go/internal/cli"
 	"github.com/jamesandrs/bansos-router-go/internal/config"
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 	"github.com/jamesandrs/bansos-router-go/internal/logger"
 	"github.com/jamesandrs/bansos-router-go/internal/ratelimit"
 	"github.com/jamesandrs/bansos-router-go/internal/security"
+	"github.com/jamesandrs/bansos-router-go/internal/update"
 	"github.com/jamesandrs/bansos-router-go/internal/upstreams"
 )
 
@@ -46,6 +49,25 @@ type Options struct {
 	Upstreams []upstreams.Upstream
 	// ActivityDir overrides the activity store directory (tests).
 	ActivityDir string
+	// Restart is the POST /bansos/restart hook, called after the 202
+	// response is flushed. Nil (the default) enables the built-in
+	// re-exec restart when this process was started as the daemon
+	// (`bansos-go daemon` / foreground `start`), and leaves restart
+	// unavailable (501, canRestart false) otherwise — e.g. in tests.
+	Restart func()
+	// NoRestart forces restart unavailable even in a daemon process.
+	NoRestart bool
+	// RequestedPort is the port the daemon was asked to bind before
+	// any busy-port increment (TS opts.requestedPort); 0 = Config.Port.
+	RequestedPort int
+	// PortFlag/BindFlag mark port/bind pinned by CLI flags: a restart
+	// then keeps them instead of adopting the saved config values
+	// (TS opts.flags). When unset they are inferred from os.Args in a
+	// daemon process.
+	PortFlag bool
+	BindFlag bool
+	// AutostartEnv overrides the /bansos/autostart environment (tests).
+	AutostartEnv *autostart.Env
 }
 
 // Server owns the live config, catalog and activity store. Settings
@@ -70,6 +92,19 @@ type Server struct {
 	cat      *catalog.Catalog
 	act      *activity.Store
 	limiter  *ratelimit.RateLimiter
+
+	restartHook   func() // nil = cannot restart itself (501)
+	restarting    bool   // guarded by mu; dedupes rapid restart posts
+	requestedPort int
+	portFlag      bool
+	bindFlag      bool
+	flagPort      int    // pinned --port value, when portFlag
+	flagBind      string // pinned --bind value, when bindFlag
+	autostartEnv  *autostart.Env
+	// injectable for tests; default to internal/update + internal/cli
+	checkUpdate     func() (jsonv.Value, error)
+	peekUpdate      func() (jsonv.Value, error)
+	harnessStatuses func() ([]jsonv.Value, error)
 }
 
 func New(opts Options) *Server {
@@ -89,6 +124,41 @@ func New(opts Options) *Server {
 		cfg: cfg, configFile: file, log: opts.Logger, client: client,
 		version: opts.Version, unsafe: opts.UnsafeAllowNonLoopback,
 		startedAt: time.Now(),
+	}
+	s.requestedPort = opts.RequestedPort
+	s.portFlag, s.bindFlag = opts.PortFlag, opts.BindFlag
+	s.autostartEnv = opts.AutostartEnv
+	versionArg := jsonv.Undefined()
+	if opts.Version != "" {
+		versionArg = jsonv.Str(opts.Version)
+	}
+	s.checkUpdate = func() (jsonv.Value, error) { return update.CheckUpdate(nil, versionArg) }
+	s.peekUpdate = func() (jsonv.Value, error) { return update.PeekUpdate(nil, versionArg) }
+	s.harnessStatuses = cli.HarnessStatuses
+	if opts.Restart != nil {
+		s.restartHook = opts.Restart
+	} else if !opts.NoRestart {
+		// Default-enabled when run as the daemon: main.go does not pass
+		// a hook, so detect `daemon`/`start` argv and re-exec self.
+		// Any other process (tests, library use) cannot restart.
+		if d, ok := daemonArgv(); ok {
+			if !s.portFlag && d.hasPort {
+				s.portFlag, s.flagPort = true, d.port
+			}
+			if !s.bindFlag && d.hasBind {
+				s.bindFlag, s.flagBind = true, d.bind
+			}
+			if s.requestedPort == 0 && d.hasPort {
+				s.requestedPort = d.port
+			}
+			s.restartHook = func() { s.reExecDaemon(d) }
+		}
+	}
+	if s.portFlag && s.flagPort == 0 {
+		s.flagPort = cfg.Port
+	}
+	if s.bindFlag && s.flagBind == "" {
+		s.flagBind = cfg.Bind
 	}
 	s.ups = opts.Upstreams
 	s.injected = opts.Upstreams != nil
@@ -400,6 +470,7 @@ func (s *Server) endFlight(id int64) { s.act.EndRequest(id) }
 var adminPaths = map[string]bool{
 	"/bansos/config": true, "/bansos/restart": true, "/bansos/logs": true,
 	"/bansos/doctor": true, "/bansos/adapters/apply": true,
+	"/bansos/adapters": true, "/bansos/adapters/render": true,
 	"/bansos/autostart": true, "/bansos/backup": true,
 	"/bansos/restore": true, "/bansos/activity/clear": true,
 }
@@ -544,7 +615,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	for _, m := range cat.ServableModels() {
 		models = append(models, m.ID)
 	}
-	s.sendJSON(w, r, 200, map[string]any{
+	payload := map[string]any{
 		"status": "ok", "version": s.version,
 		"uptimeSeconds": int(time.Since(s.startedAt).Seconds()),
 		"port":          cfg.Port, "modelCount": len(models), "models": models,
@@ -554,7 +625,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"mode": cfg.Security.Mode, "dlp": cfg.Security.DLP,
 			"allowedUpstreams":           orEmpty(cfg.Security.AllowedUpstreams),
 			"allowCrossProviderFailover": cfg.Security.AllowCrossProviderFailover},
-	}, nil)
+	}
+	// TS: peekUpdate() — cached update info only, spread in when known;
+	// a stale cache refreshes in the background inside PeekUpdate.
+	if info, err := s.peekUpdate(); err == nil && !info.IsNull() && !info.IsUndefined() {
+		payload["update"] = jsonvAny(info)
+	}
+	s.sendJSON(w, r, 200, payload, nil)
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
