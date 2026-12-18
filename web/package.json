@@ -1,7 +1,7 @@
 {
   "name": "bansos-router-web",
   "private": true,
-  "version": "0.6.6",
+  "version": "0.1.0",
   "type": "module",
   "description": "bansos-router dashboard (Preact), built with Bun and embedded into bansos-go via go:embed. No npm.",
   "scripts": {

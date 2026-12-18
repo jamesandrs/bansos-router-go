@@ -30,7 +30,7 @@ import (
 )
 
 // version is stamped by GoReleaser via -ldflags.
-var version = "dev"
+var version = "0.1.0"
 
 const defaultPort = 17070
 const maxPort = 17090

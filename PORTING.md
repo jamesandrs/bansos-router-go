@@ -132,7 +132,7 @@ bansos-router-go/
 ## Decisions for Jayden
 
 - Repo: `bansos-router-go`, binary/command: `bansos-go` (decided 2026-12-19).
-- Versioning: continue 0.6.x, or 1.0.0 for the Go rewrite?
+- Versioning: fresh start at 0.1.0 for the Go rewrite (Jayden, 2026-12-19). TS line stays at 0.6.x.
 - Keep npm tarball releases during transition, or cut over at parity?
 
 ## Status update (2026-12-19)

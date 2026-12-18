@@ -23,7 +23,7 @@ import (
 )
 
 // version is VERSION in src/update.ts, from package.json "version".
-const version = "0.6.6"
+const version = "0.1.0"
 
 const (
 	cacheTTLms = 24 * 60 * 60 * 1000
