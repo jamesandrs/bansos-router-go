@@ -11,8 +11,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+
+	"github.com/jamesandrs/bansos-router-go/internal/routing"
 )
 
 // Dir returns the bansos state directory: $BANSOS_DIR or ~/.bansos.
@@ -47,15 +48,8 @@ type LocalUpstream struct {
 	APIKey  string `json:"apiKey,omitempty"`
 }
 
-type Retry struct {
-	MaxRetries        int `json:"maxRetries"`
-	MaxTimeoutSeconds int `json:"maxTimeoutSeconds"`
-}
-
-type Combo struct {
-	Name   string   `json:"name"`
-	Models []string `json:"models"`
-}
+type Retry = routing.Retry
+type Combo = routing.Combo
 
 type Plugin struct {
 	Enabled bool   `json:"enabled"`
@@ -100,7 +94,7 @@ const (
 	MaxComboModels         = 20
 )
 
-var DefaultRetry = Retry{MaxRetries: 2, MaxTimeoutSeconds: 15}
+var DefaultRetry = routing.DefaultRetry
 
 func Default() Config {
 	return Config{
@@ -221,55 +215,9 @@ func NormalizeSecurity(raw json.RawMessage) Security {
 	return out
 }
 
-func NormalizeRetry(raw json.RawMessage) Retry {
-	var r struct {
-		MaxRetries        any `json:"maxRetries"`
-		MaxTimeoutSeconds any `json:"maxTimeoutSeconds"`
-	}
-	_ = json.Unmarshal(raw, &r)
-	return Retry{
-		MaxRetries:        clampInt(r.MaxRetries, DefaultRetry.MaxRetries, 0, MaxRetriesLimit),
-		MaxTimeoutSeconds: clampInt(r.MaxTimeoutSeconds, DefaultRetry.MaxTimeoutSeconds, 0, MaxTimeoutSecondsLimit),
-	}
-}
+func NormalizeRetry(raw json.RawMessage) Retry { return routing.NormalizeRetry(raw) }
 
-// combo names become model ids (combo/<name>), so keep them id-safe
-var ComboNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-func NormalizeCombos(raw json.RawMessage) []Combo {
-	var entries []struct {
-		Name   any   `json:"name"`
-		Models []any `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return []Combo{}
-	}
-	combos := []Combo{}
-	seen := map[string]bool{}
-	for _, e := range entries {
-		name, ok := e.Name.(string)
-		if !ok || !ComboNameRE.MatchString(strings.TrimSpace(name)) {
-			continue
-		}
-		cleanName := strings.TrimSpace(name)
-		if seen[strings.ToLower(cleanName)] || e.Models == nil {
-			continue
-		}
-		models := dedupe(cleanStrings(e.Models))
-		if len(models) > MaxComboModels {
-			models = models[:MaxComboModels]
-		}
-		if len(models) == 0 {
-			continue
-		}
-		seen[strings.ToLower(cleanName)] = true
-		combos = append(combos, Combo{Name: cleanName, Models: models})
-		if len(combos) >= MaxCombos {
-			break
-		}
-	}
-	return combos
-}
+func NormalizeCombos(raw json.RawMessage) []Combo { return routing.NormalizeCombos(raw) }
 
 var pluginLevels = map[string]bool{"lite": true, "full": true, "ultra": true}
 
@@ -306,22 +254,7 @@ func NormalizePlugins(raw json.RawMessage) Plugins {
 }
 
 // ComboID is the model id a combo is requested and listed as.
-func ComboID(name string) string { return "combo/" + name }
-
-func clampInt(value any, fallback, min, max int) int {
-	n, ok := toNumber(value)
-	if !ok {
-		return fallback
-	}
-	r := int(math.Round(n))
-	if r < min {
-		return min
-	}
-	if r > max {
-		return max
-	}
-	return r
-}
+func ComboID(name string) string { return routing.ComboID(name) }
 
 func toNumber(value any) (float64, bool) {
 	switch v := value.(type) {
