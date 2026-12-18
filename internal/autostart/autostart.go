@@ -8,10 +8,8 @@
 // AutostartEnv interface carries a function member, and the module
 // shape is env-object based). See docs/go-anything/gaps-admin-doctor.md.
 //
-// The admin endpoint (internal/server) uses this package; the CLI in
-// cmd/bansos-go still has its own inline implementation and can adopt
-// Status/Enable/Disable/RestartManaged later without behaviour change
-// beyond the TS-exact unit/plist/cmd contents rendered here.
+// Both the admin endpoint (internal/server) and the CLI in
+// cmd/bansos-go use this package.
 package autostart
 
 import (

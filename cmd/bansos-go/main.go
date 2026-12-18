@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jamesandrs/bansos-router-go/internal/autostart"
 	"github.com/jamesandrs/bansos-router-go/internal/config"
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 	"github.com/jamesandrs/bansos-router-go/internal/logger"
@@ -887,6 +888,8 @@ func runSetup(args []string) int {
 
 // ------------------------------------------------------------ autostart
 
+// runAutostart mirrors TS runAutostart (src/cli/autostart.ts) on top of
+// internal/autostart, which renders the TS-exact unit/plist/cmd.
 func runAutostart(args []string, jsonOut bool) int {
 	action := "status"
 	if len(args) > 0 {
@@ -899,84 +902,89 @@ func runAutostart(args []string, jsonOut bool) int {
 		}
 		return 1
 	}
-	home, _ := os.UserHomeDir()
-	exe, _ := os.Executable()
-	switch runtime.GOOS {
-	case "linux":
-		unit := filepath.Join(home, ".config", "systemd", "user", "bansos-router.service")
-		switch action {
-		case "on":
-			_ = os.MkdirAll(filepath.Dir(unit), 0o755)
-			content := fmt.Sprintf("[Unit]\nDescription=bansos-router daemon\nAfter=network.target\n\n[Service]\nExecStart=%s daemon\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n", exe)
-			if err := os.WriteFile(unit, []byte(content), 0o644); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 1
-			}
-			_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-			if err := exec.Command("systemctl", "--user", "enable", "--now", "bansos-router.service").Run(); err != nil {
-				fmt.Printf("wrote %s but systemctl failed (no systemd user session?): %v\nadd \"bansos-go start --bg\" to your startup apps instead\n", unit, err)
-				return 1
-			}
-			fmt.Println("autostart on (systemd user unit)")
-		case "off":
-			_ = exec.Command("systemctl", "--user", "disable", "--now", "bansos-router.service").Run()
-			_ = os.Remove(unit)
-			fmt.Println("autostart off")
+	env := autostart.DefaultEnv()
+	print := func(st autostart.Status) {
+		if jsonOut {
+			data, _ := json.MarshalIndent(st, "", "  ")
+			fmt.Println(string(data))
+			return
+		}
+		printAutostartStatus(st)
+	}
+	switch action {
+	case "status":
+		print(autostart.GetStatus(env))
+		return 0
+	case "on":
+		running := false
+		if url, err := state.RunningDaemonUrl(nil); err == nil && url != nil {
+			running = true
+		}
+		st, err := autostart.Enable(!running, env)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "bansos-go autostart: %v\n", err)
+			return 1
+		}
+		print(st)
+		if jsonOut {
+			return 0
+		}
+		manager := ""
+		if st.Manager != nil {
+			manager = *st.Manager
+		}
+		switch {
+		case manager == "startup-folder" && running:
+			fmt.Println("bansos-go will start at your next login.")
+		case manager == "startup-folder":
+			fmt.Println(`bansos-go will start at your next login; run "bansos-go start --bg" to start it now.`)
+		case running:
+			fmt.Println("the daemon you are running now keeps going; the service takes over at your next login.")
 		default:
-			_, err := os.Stat(unit)
-			fmt.Printf("autostart: %v (%s)\n", err == nil, unit)
+			fmt.Println("started now, and at every login.")
+		}
+		if manager == "systemd" {
+			fmt.Println("to start before you log in: loginctl enable-linger $USER")
 		}
 		return 0
-	case "darwin":
-		plist := filepath.Join(home, "Library", "LaunchAgents", "com.bansos-router.plist")
-		switch action {
-		case "on":
-			_ = os.MkdirAll(filepath.Dir(plist), 0o755)
-			content := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>com.bansos-router</string>
-<key>ProgramArguments</key><array><string>%s</string><string>daemon</string></array>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-</dict></plist>
-`, exe)
-			if err := os.WriteFile(plist, []byte(content), 0o644); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 1
-			}
-			_ = exec.Command("launchctl", "load", plist).Run()
-			fmt.Println("autostart on (launchd)")
-		case "off":
-			_ = exec.Command("launchctl", "unload", plist).Run()
-			_ = os.Remove(plist)
-			fmt.Println("autostart off")
-		default:
-			_, err := os.Stat(plist)
-			fmt.Printf("autostart: %v (%s)\n", err == nil, plist)
-		}
-		return 0
-	case "windows":
-		appData := os.Getenv("APPDATA")
-		shortcut := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "bansos-router.cmd")
-		switch action {
-		case "on":
-			_ = os.MkdirAll(filepath.Dir(shortcut), 0o755)
-			if err := os.WriteFile(shortcut, []byte(fmt.Sprintf("@echo off\r\nstart \"\" \"%s\" daemon\r\n", exe)), 0o644); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 1
-			}
-			fmt.Println("autostart on (startup folder)")
-		case "off":
-			_ = os.Remove(shortcut)
-			fmt.Println("autostart off")
-		default:
-			_, err := os.Stat(shortcut)
-			fmt.Printf("autostart: %v (%s)\n", err == nil, shortcut)
+	case "off":
+		print(autostart.Disable(env))
+		if !jsonOut {
+			fmt.Println(`a daemon that is running now keeps going; stop it with "bansos-go stop".`)
 		}
 		return 0
 	}
-	fmt.Printf("autostart not supported on %s\n", runtime.GOOS)
+	fmt.Fprintf(os.Stderr, "bansos-go autostart: unknown subcommand %q (use on, off or status)\n", action)
 	return 1
+}
+
+func printAutostartStatus(st autostart.Status) {
+	if !st.Supported {
+		fmt.Printf("autostart: unsupported (%s)\n", st.Reason)
+		return
+	}
+	manager := ""
+	if st.Manager != nil {
+		manager = *st.Manager
+	}
+	stateWord := "off"
+	if st.Enabled {
+		stateWord = "on"
+	}
+	fmt.Printf("autostart: %s (%s)\n", stateWord, manager)
+	if st.Path != "" {
+		suffix := ""
+		if !st.Enabled && len(st.Command) == 0 {
+			suffix = " (not installed)"
+		}
+		fmt.Printf("file:      %s%s\n", st.Path, suffix)
+	}
+	if len(st.Command) > 0 {
+		fmt.Printf("command:   %s\n", strings.Join(st.Command, " "))
+	}
+	if st.Broken {
+		fmt.Println(`warning:   the command points at a path that no longer exists; run "bansos-go autostart on" again`)
+	}
 }
 
 // ------------------------------------------------------------ relay/backup
