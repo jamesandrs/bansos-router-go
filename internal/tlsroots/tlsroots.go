@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +20,8 @@ import (
 	"sync"
 	"time"
 )
+
+var rootPool *x509.CertPool
 
 func candidateFiles() []string {
 	files := []string{}
@@ -72,6 +75,7 @@ func Install() {
 		return
 	}
 	clone := transport.Clone()
+	rootPool = pool
 	clone.DialContext = DialContext
 	if loaded {
 		if clone.TLSClientConfig == nil {
@@ -108,6 +112,8 @@ func resolveDoH(ctx context.Context, host string) []net.IP {
 	endpoints := []struct{ ip, name, path string }{
 		{"1.1.1.1", "cloudflare-dns.com", "/dns-query"},
 		{"8.8.8.8", "dns.google", "/resolve"},
+		{"9.9.9.9", "dns.quad9.net", "/dns-query"},
+		{"94.140.14.14", "dns.adguard-dns.com", "/resolve"},
 	}
 	for _, ep := range endpoints {
 		for _, qtype := range []string{"A", "AAAA"} {
@@ -120,11 +126,14 @@ func resolveDoH(ctx context.Context, host string) []net.IP {
 			req.Header.Set("accept", "application/dns-json")
 			transport := &http.Transport{
 				DialContext:     (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-				TLSClientConfig: &tls.Config{ServerName: ep.name},
+				TLSClientConfig: &tls.Config{ServerName: ep.name, RootCAs: rootPool},
 			}
 			client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
 			res, err := client.Do(req)
 			if err != nil {
+				if os.Getenv("BANSOS_DEBUG") != "" {
+					log.Printf("tlsroots: DoH %s %s %s: %v", ep.ip, host, qtype, err)
+				}
 				continue
 			}
 			data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
