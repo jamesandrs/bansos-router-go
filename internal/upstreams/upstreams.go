@@ -175,7 +175,7 @@ func zeroCost() jsonv.Value {
 }
 
 // ModelDef is the port of `modelDef` (src/upstreams/types.ts:47).
-func ModelDef(partial jsonv.Value) (jsonv.Value, error) {
+func MakeModelDef(partial jsonv.Value) (jsonv.Value, error) {
 	if isNullish(partial) || partial.Kind() != jsonv.KindObject {
 		// { cost: ZERO_COST, ...partial }: spreading null/undefined is a
 		// no-op; spreading a primitive copies index/length props rarely
@@ -324,7 +324,7 @@ func KiloModel(m jsonv.Value, paid *bool) (jsonv.Value, error) {
 		}
 		partial = partial.With("supportsTools", jsonv.Bool(tools))
 	}
-	return ModelDef(partial)
+	return MakeModelDef(partial)
 }
 
 // IsFreeLlm7Model is the port of `isFreeLlm7Model` (src/upstreams/llm7.ts:74).
@@ -601,5 +601,5 @@ func ZenModelFromIndex(id string, m jsonv.Value) (jsonv.Value, error) {
 			member("supportsDeveloperRole", jsonv.Bool(false)),
 		)),
 	)
-	return ModelDef(partial)
+	return MakeModelDef(partial)
 }

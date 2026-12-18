@@ -1,0 +1,1806 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jamesandrs/bansos-router-go/internal/config"
+	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
+	"github.com/jamesandrs/bansos-router-go/internal/plugins"
+	"github.com/jamesandrs/bansos-router-go/internal/protocols"
+	"github.com/jamesandrs/bansos-router-go/internal/routing"
+	"github.com/jamesandrs/bansos-router-go/internal/security"
+	"github.com/jamesandrs/bansos-router-go/internal/upstreams"
+)
+
+// ---- jsonv <-> map bridges ----
+
+func toJSONV(v any) jsonv.Value {
+	data, _ := json.Marshal(v)
+	out, err := jsonv.Parse(data)
+	if err != nil {
+		return jsonv.Null()
+	}
+	return out
+}
+
+func fromJSONV(v jsonv.Value) any {
+	var out any
+	_ = json.Unmarshal([]byte(v.String()), &out)
+	return out
+}
+
+func mapFromJSONV(v jsonv.Value) map[string]any {
+	m, _ := fromJSONV(v).(map[string]any)
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+// parseResult unwraps the protocols {ok,value}|{ok,error} shape.
+func parseResult(v jsonv.Value, err error) (map[string]any, string) {
+	if err != nil {
+		return nil, err.Error()
+	}
+	m := mapFromJSONV(v)
+	if ok, _ := m["ok"].(bool); !ok {
+		msg, _ := m["error"].(string)
+		if msg == "" {
+			msg = "invalid request"
+		}
+		return nil, msg
+	}
+	value, _ := m["value"].(map[string]any)
+	return value, ""
+}
+
+func strField(m map[string]any, k string) string {
+	s, _ := m[k].(string)
+	return s
+}
+
+func boolField(m map[string]any, k string) bool {
+	b, _ := m[k].(bool)
+	return b
+}
+
+// ---- max-token clamp (TS clampMaxTokens) ----
+
+const (
+	minReasoningMaxTokens = 8192
+	reasoningHeadroom     = 4096
+)
+
+func clampMaxTokens(body map[string]any, model upstreams.ModelDef) map[string]any {
+	if model.MaxTokens <= 0 {
+		return body
+	}
+	for _, field := range []string{"max_completion_tokens", "max_tokens"} {
+		value, ok := body[field].(float64)
+		if !ok || value <= 0 {
+			continue
+		}
+		wanted := value
+		if model.Reasoning {
+			wanted = math.Max(value+reasoningHeadroom, minReasoningMaxTokens)
+		}
+		body[field] = math.Min(wanted, float64(model.MaxTokens))
+	}
+	return body
+}
+
+// ---- combos / failover pick ----
+
+func findCombo(combos []routing.Combo, requested string, isReal func(string) bool) *routing.Combo {
+	if strings.HasPrefix(requested, "combo/") {
+		name := requested[len("combo/"):]
+		for i := range combos {
+			if strings.EqualFold(combos[i].Name, name) {
+				return &combos[i]
+			}
+		}
+		return nil
+	}
+	if isReal(requested) {
+		return nil
+	}
+	for i := range combos {
+		if strings.EqualFold(combos[i].Name, requested) {
+			return &combos[i]
+		}
+	}
+	return nil
+}
+
+const failoverContextTolerance = 0.9
+
+// pickFailover: closest-context same-shape model on another upstream;
+// paid models never fail over (explicit-only).
+func (s *Server) pickFailover(origin upstreams.ModelDef, tried map[string]bool, allowed func(upstreams.ModelDef) bool) (upstreams.ModelDef, bool) {
+	var best upstreams.ModelDef
+	found := false
+	bestShort := true
+	bestGap := math.Inf(1)
+	for _, c := range s.Catalog().Models() {
+		if c.ID == origin.ID || c.Paid || tried[c.ID] || !allowed(c) {
+			continue
+		}
+		if c.Source == origin.Source || c.Reasoning != origin.Reasoning {
+			continue
+		}
+		if c.Compat.SupportsDeveloperRole != origin.Compat.SupportsDeveloperRole ||
+			c.Compat.SupportsReasoningEffort != origin.Compat.SupportsReasoningEffort {
+			continue
+		}
+		if float64(c.ContextWindow) < float64(origin.ContextWindow)*failoverContextTolerance {
+			continue
+		}
+		short := c.ContextWindow < origin.ContextWindow
+		gap := math.Abs(float64(c.ContextWindow - origin.ContextWindow))
+		if found {
+			if short != bestShort {
+				if short {
+					continue
+				}
+			} else if gap != bestGap {
+				if gap > bestGap {
+					continue
+				}
+			} else if c.MaxTokens <= best.MaxTokens {
+				continue
+			}
+		}
+		best, found, bestShort, bestGap = c, true, short, gap
+	}
+	return best, found
+}
+
+func (s *Server) selectFailover(current upstreams.ModelDef, currentUp upstreams.Upstream,
+	tried map[string]bool, cfg config.Config, failoverAllowed bool, status int,
+	started time.Time, upstreamErr string, comboQueue []upstreams.ModelDef) (upstreams.ModelDef, bool) {
+	if !failoverAllowed {
+		fields := map[string]any{"model": current.ID, "upstream": currentUp.ID(),
+			"status": status, "durationMs": time.Since(started).Milliseconds(),
+			"failoverBlocked": true}
+		if upstreamErr != "" {
+			fields["upstreamError"] = upstreamErr
+		}
+		s.logWarn("upstream rejected", fields)
+		return upstreams.ModelDef{}, false
+	}
+	cat := s.Catalog()
+	usable := func(c upstreams.ModelDef) bool {
+		up := cat.UpstreamBySource(c.Source)
+		return up != nil && cfg.Security.UpstreamAllowed(up.ID())
+	}
+	// a combo is the user's ordered list: follow it exactly, paid included
+	if len(comboQueue) > 0 {
+		for _, c := range comboQueue {
+			if tried[c.ID] || cat.IsCoolingDown(c.ID) {
+				continue
+			}
+			if usable(c) {
+				return c, true
+			}
+		}
+		return upstreams.ModelDef{}, false
+	}
+	return s.pickFailover(current, tried, func(c upstreams.ModelDef) bool {
+		return !cat.IsCoolingDown(c.ID) && usable(c)
+	})
+}
+
+// ---- retry-after parsing ----
+
+func parseRetryAfterMs(header string) (int64, bool) {
+	if header == "" {
+		return 0, false
+	}
+	if secs, err := strconv.ParseFloat(strings.TrimSpace(header), 64); err == nil {
+		if secs > 0 {
+			return int64(secs * 1000), true
+		}
+		return 0, false
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		if d := time.Until(at).Milliseconds(); d > 0 {
+			return d, true
+		}
+	}
+	return 0, false
+}
+
+var retryAfterMsgRE = regexp.MustCompile(`(?i)retry (?:after|in) (\d+(?:\.\d+)?) ?(s|sec|seconds?|ms|m|min|minutes?)\b`)
+
+func retryAfterFromMessage(msg string) (int64, bool) {
+	m := retryAfterMsgRE.FindStringSubmatch(msg)
+	if m == nil {
+		return 0, false
+	}
+	n, _ := strconv.ParseFloat(m[1], 64)
+	unit := strings.ToLower(m[2])
+	switch {
+	case unit == "ms":
+		return int64(n), true
+	case strings.HasPrefix(unit, "m"):
+		return int64(n * 60_000), true
+	default:
+		return int64(n * 1000), true
+	}
+}
+
+func retryAfterMs(h http.Header, msg string) (int64, bool) {
+	if ms, ok := parseRetryAfterMs(h.Get("Retry-After")); ok {
+		return ms, true
+	}
+	if n, err := strconv.ParseFloat(h.Get("Retry-After-Ms"), 64); err == nil && n > 0 {
+		return int64(n), true
+	}
+	if msg != "" {
+		return retryAfterFromMessage(msg)
+	}
+	return 0, false
+}
+
+// ---- capability sniffing ----
+
+var (
+	gateToolsetRE      = regexp.MustCompile(`(?i)free usage limit`)
+	visionUnsupported  = regexp.MustCompile(`(?i)(does not|doesn't|not) support(s)? (vision|image|images|image input|multimodal)|image input is not supported`)
+	toolsUnsupportedRE = regexp.MustCompile(`(?i)(does not|doesn't|not) support(s)? (tools|tool use|tool calls|function calling)|support tool use`)
+)
+
+func declaredToolNames(body map[string]any) map[string]bool {
+	names := map[string]bool{}
+	tools, _ := body["tools"].([]any)
+	for _, t := range tools {
+		tm, _ := t.(map[string]any)
+		if fn, ok := tm["function"].(map[string]any); ok {
+			if n, ok := fn["name"].(string); ok {
+				names[n] = true
+			}
+		} else if n, ok := tm["name"].(string); ok {
+			names[n] = true
+		}
+	}
+	return names
+}
+
+func hasImageInput(body map[string]any) bool {
+	messages, _ := body["messages"].([]any)
+	for _, m := range messages {
+		mm, _ := m.(map[string]any)
+		parts, _ := mm["content"].([]any)
+		for _, p := range parts {
+			pm, _ := p.(map[string]any)
+			switch pm["type"] {
+			case "image_url", "input_image", "image":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sseErrorMessage(v any) string {
+	obj, _ := v.(map[string]any)
+	if obj == nil {
+		return ""
+	}
+	if e, ok := obj["error"]; ok && e != nil {
+		if em, ok := e.(map[string]any); ok {
+			if msg, ok := em["message"].(string); ok {
+				return msg
+			}
+		}
+		return fmt.Sprint(e)
+	}
+	if _, ok := obj["choices"]; ok {
+		return ""
+	}
+	switch obj["type"] {
+	case "error":
+		if msg, ok := obj["message"].(string); ok {
+			return msg
+		}
+		return "upstream stream error"
+	case "response.failed":
+		if resp, ok := obj["response"].(map[string]any); ok {
+			if em, ok := resp["error"].(map[string]any); ok {
+				if msg, ok := em["message"].(string); ok {
+					return msg
+				}
+			}
+		}
+		return "upstream response failed"
+	}
+	return ""
+}
+
+// ---- SSE frame reading / peek ----
+
+// readFrames splits an SSE stream into frames (blank-line separated).
+func readFrames(r io.Reader, fn func(frame string) bool) error {
+	br := bufio.NewReader(r)
+	var frame strings.Builder
+	for {
+		line, err := br.ReadString('\n')
+		if line != "" {
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				if frame.Len() > 0 {
+					if !fn(frame.String()) {
+						return nil
+					}
+					frame.Reset()
+				}
+			} else {
+				frame.WriteString(trimmed)
+				frame.WriteString("\n")
+			}
+		}
+		if err != nil {
+			if frame.Len() > 0 {
+				fn(frame.String())
+			}
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func frameData(frame string) (string, bool) {
+	for _, line := range strings.Split(frame, "\n") {
+		if strings.HasPrefix(line, "data:") {
+			return strings.TrimSpace(line[5:]), true
+		}
+	}
+	return "", false
+}
+
+type chanReader struct {
+	ch  chan chunkMsg
+	buf []byte
+	err error
+}
+type chunkMsg struct {
+	data []byte
+	err  error
+}
+
+func (c *chanReader) Read(p []byte) (int, error) {
+	for len(c.buf) == 0 {
+		if c.err != nil {
+			return 0, c.err
+		}
+		msg, ok := <-c.ch
+		if !ok {
+			return 0, io.EOF
+		}
+		c.buf, c.err = msg.data, msg.err
+	}
+	n := copy(p, c.buf)
+	c.buf = c.buf[n:]
+	return n, nil
+}
+
+type replayBody struct {
+	io.Reader
+	closer io.Closer
+}
+
+func (b *replayBody) Close() error { return b.closer.Close() }
+
+// peekStreamError: some upstreams answer 200 then put the failure in the
+// first SSE frame. Reads ahead (64KiB / 5s) and replays what it took.
+func peekStreamError(res *http.Response) (*http.Response, string) {
+	if res.Body == nil || strings.Contains(res.Header.Get("Content-Type"), "json") {
+		return res, ""
+	}
+	ch := make(chan chunkMsg, 4)
+	go func() {
+		buf := make([]byte, 8192)
+		for {
+			n, err := res.Body.Read(buf)
+			if n > 0 {
+				ch <- chunkMsg{data: append([]byte{}, buf[:n]...)}
+			}
+			if err != nil {
+				ch <- chunkMsg{err: err}
+				close(ch)
+				return
+			}
+		}
+	}()
+	var taken []byte
+	var pending *chunkMsg
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	scanned := 0
+	done := false
+scan:
+	for len(taken) < 65536 && !done {
+		select {
+		case msg, ok := <-ch:
+			if !ok {
+				done = true
+				break
+			}
+			if msg.err != nil {
+				pending = &msg
+				done = true
+			}
+			taken = append(taken, msg.data...)
+		case <-deadline.C:
+			break scan
+		}
+		text := strings.ReplaceAll(string(taken), "\r\n", "\n")
+		for {
+			end := strings.Index(text[scanned:], "\n\n")
+			if end < 0 {
+				break
+			}
+			frame := text[scanned : scanned+end]
+			scanned += end + 2
+			data, ok := frameData(frame)
+			if !ok || data == "" {
+				continue
+			}
+			if data == "[DONE]" {
+				break scan
+			}
+			var v any
+			if json.Unmarshal([]byte(data), &v) != nil {
+				break scan
+			}
+			if msg := sseErrorMessage(v); msg != "" {
+				_ = res.Body.Close()
+				return res, msg
+			}
+			if obj, ok := v.(map[string]any); ok {
+				if _, has := obj["choices"]; has {
+					break scan
+				}
+				if _, has := obj["type"].(string); has {
+					break scan
+				}
+			}
+		}
+	}
+	rest := &chanReader{ch: ch}
+	if pending != nil {
+		rest.err = pending.err
+	}
+	res.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(taken), rest), closer: res.Body}
+	return res, ""
+}
+
+// streamToChatResponse collapses a forced-stream SSE reply into one
+// chat.completion JSON body (TS streamToChatResponse, minus tool-bridge
+// filtering which lives in protocols.CallerTools).
+func streamToChatResponse(res *http.Response, modelID string) *http.Response {
+	if res.Body == nil {
+		return res
+	}
+	text, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	mk := func(status int, payload []byte) *http.Response {
+		return &http.Response{StatusCode: status,
+			Header: http.Header{"Content-Type": {"application/json"}},
+			Body:   io.NopCloser(bytes.NewReader(payload))}
+	}
+	if strings.HasPrefix(strings.TrimSpace(string(text)), "{") {
+		return mk(res.StatusCode, text)
+	}
+	var content, reasoning strings.Builder
+	finish := "stop"
+	var usage any
+	streamErr := ""
+	type call struct{ id, name, args string }
+	calls := map[int]*call{}
+	_ = readFrames(bytes.NewReader(text), func(frame string) bool {
+		data, ok := frameData(frame)
+		if !ok || data == "[DONE]" {
+			return data != "[DONE]"
+		}
+		var v map[string]any
+		if json.Unmarshal([]byte(data), &v) != nil {
+			return true
+		}
+		if streamErr == "" {
+			streamErr = sseErrorMessage(v)
+		}
+		if u, ok := v["usage"]; ok && u != nil {
+			usage = u
+		}
+		choices, _ := v["choices"].([]any)
+		if len(choices) == 0 {
+			return true
+		}
+		choice, _ := choices[0].(map[string]any)
+		if fr, ok := choice["finish_reason"].(string); ok && fr != "" {
+			finish = fr
+		}
+		delta, _ := choice["delta"].(map[string]any)
+		if c, ok := delta["content"].(string); ok {
+			content.WriteString(c)
+		}
+		if r, ok := delta["reasoning"].(string); ok && r != "" {
+			reasoning.WriteString(r)
+		} else if r, ok := delta["reasoning_content"].(string); ok {
+			reasoning.WriteString(r)
+		}
+		tcs, _ := delta["tool_calls"].([]any)
+		for _, t := range tcs {
+			tm, _ := t.(map[string]any)
+			idx := 0
+			if n, ok := tm["index"].(float64); ok {
+				idx = int(n)
+			}
+			slot := calls[idx]
+			if slot == nil {
+				slot = &call{}
+				calls[idx] = slot
+			}
+			if id, ok := tm["id"].(string); ok {
+				slot.id = id
+			}
+			if fn, ok := tm["function"].(map[string]any); ok {
+				if n, ok := fn["name"].(string); ok {
+					slot.name = n
+				}
+				if a, ok := fn["arguments"].(string); ok {
+					slot.args += a
+				}
+			}
+		}
+		return true
+	})
+	idxs := make([]int, 0, len(calls))
+	for i := range calls {
+		idxs = append(idxs, i)
+	}
+	sort.Ints(idxs)
+	toolCalls := []any{}
+	for _, i := range idxs {
+		c := calls[i]
+		if c.name == "" {
+			continue
+		}
+		id := c.id
+		if id == "" {
+			id = fmt.Sprintf("call_%d", time.Now().UnixNano()%1_000_000_000)
+		}
+		args := c.args
+		if args == "" {
+			args = "{}"
+		}
+		toolCalls = append(toolCalls, map[string]any{"id": id, "type": "function",
+			"function": map[string]any{"name": c.name, "arguments": args}})
+	}
+	if len(toolCalls) == 0 && finish == "tool_calls" {
+		finish = "stop"
+	}
+	if streamErr != "" && content.Len() == 0 && reasoning.Len() == 0 && len(toolCalls) == 0 {
+		payload, _ := json.Marshal(map[string]any{"error": map[string]any{
+			"message": streamErr, "type": "upstream_error"}})
+		return mk(502, payload)
+	}
+	message := map[string]any{"role": "assistant", "content": content.String()}
+	if reasoning.Len() > 0 {
+		message["reasoning"] = reasoning.String()
+	}
+	if len(toolCalls) > 0 {
+		message["tool_calls"] = toolCalls
+	}
+	out := map[string]any{
+		"id":      fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano()%1_000_000_000_000),
+		"object":  "chat.completion",
+		"created": time.Now().Unix(),
+		"model":   modelID,
+		"choices": []any{map[string]any{"index": 0, "message": message, "finish_reason": finish}},
+	}
+	if usage != nil {
+		out["usage"] = usage
+	}
+	payload, _ := json.Marshal(out)
+	return mk(res.StatusCode, payload)
+}
+
+// ---- the forward pipeline ----
+
+type forwardError struct {
+	status      int
+	message     string
+	typ         string
+	secretTypes []string
+}
+
+type forwardResult struct {
+	res      *http.Response
+	model    upstreams.ModelDef
+	upstream upstreams.Upstream
+}
+
+const maxFailoverRetries = 2
+
+func isExternalUpstream(up upstreams.Upstream) bool {
+	u, err := url.Parse(up.ChatURL())
+	if err != nil {
+		return true
+	}
+	return !isLoopbackHost(u.Hostname())
+}
+
+// forward resolves the model/combo, applies plugins, then tries
+// same-model retry (429/5xx, Retry-After/backoff within budget) and
+// failover (combo order, else closest-shape pick) per TS runChatForward.
+func (s *Server) forward(r *http.Request, requested string, body map[string]any) (*forwardResult, *forwardError) {
+	cfg := s.Config()
+	cat := s.Catalog()
+	ctx := r.Context()
+
+	if !plugins.OptedOut(map[string][]string(r.Header)) {
+		res := plugins.Apply(body, cfg.Plugins)
+		if len(res.Applied) > 0 {
+			body = res.Body
+			fields := map[string]any{"plugins": strings.Join(res.Applied, ",")}
+			if res.SavedChars > 0 {
+				fields["savedChars"] = res.SavedChars
+			}
+			s.logInfo("plugins applied", fields)
+		}
+	}
+
+	combo := findCombo(cfg.Combos, requested, func(id string) bool {
+		_, ok := cat.Resolve(id)
+		return ok
+	})
+	comboQueue := []upstreams.ModelDef{}
+	if combo != nil {
+		seen := map[string]bool{}
+		for _, id := range combo.Models {
+			if m, ok := cat.Resolve(id); ok && !seen[m.ID] {
+				seen[m.ID] = true
+				comboQueue = append(comboQueue, m)
+			}
+		}
+		if len(comboQueue) == 0 {
+			return nil, &forwardError{status: 400, message: fmt.Sprintf(
+				"combo %q has no available models (tried: %s)", combo.Name, strings.Join(combo.Models, ", "))}
+		}
+	}
+	var model upstreams.ModelDef
+	if len(comboQueue) > 0 {
+		model = comboQueue[0]
+	} else if m, ok := cat.Resolve(requested); ok {
+		model = m
+	} else {
+		return nil, &forwardError{status: 400, message: "unknown model: " + requested}
+	}
+	upstream := cat.UpstreamBySource(model.Source)
+	if upstream == nil {
+		return nil, &forwardError{status: 502, message: "no upstream for source: " + model.Source}
+	}
+
+	started := time.Now()
+	failoverAllowed := r.Header.Get("x-bansos-no-failover") != "1" &&
+		cfg.Security.CrossProviderFailoverAllowed()
+	tried := map[string]bool{model.ID: true}
+	current, currentUp := model, upstream
+	var transient *forwardError
+	needsTools := len(declaredToolNames(body)) > 0
+	needsVision := hasImageInput(body)
+	incapable := func(m upstreams.ModelDef) bool {
+		return (needsTools && m.SupportsTools != nil && !*m.SupportsTools) ||
+			(needsVision && !hasImage(m))
+	}
+	for _, m := range cat.Models() {
+		if incapable(m) {
+			tried[m.ID] = true
+		}
+	}
+	advance := func(next upstreams.ModelDef) {
+		tried[next.ID] = true
+		current = next
+		currentUp = cat.UpstreamBySource(next.Source)
+	}
+	if failoverAllowed && incapable(current) {
+		what := "tool calls"
+		if needsVision && !hasImage(current) {
+			what = "image input"
+		}
+		transient = &forwardError{status: 400, message: fmt.Sprintf(
+			"model %s does not support %s", current.ID, what)}
+		if next, ok := s.selectFailover(current, currentUp, tried, cfg, true, 400, started, transient.message, comboQueue); ok {
+			advance(next)
+		}
+	}
+	if failoverAllowed && cat.IsCoolingDown(current.ID) && current.ID == model.ID {
+		transient = &forwardError{status: 429, message: "model is cooling down after a recent rate limit"}
+		if next, ok := s.selectFailover(current, currentUp, tried, cfg, true, 429, started, "", comboQueue); ok {
+			advance(next)
+		}
+	}
+
+	send := func(outURL string, headers http.Header, payload []byte) (*http.Response, error) {
+		if err := currentUp.Pace(ctx, current); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", outURL, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header = headers.Clone()
+		return s.client.Do(req)
+	}
+
+	maxAttempts := max(maxFailoverRetries, len(comboQueue)-1)
+	for attempt := 0; attempt <= maxAttempts; attempt++ {
+		if current.ID != model.ID || attempt > 0 {
+			fields := map[string]any{"from": model.ID, "to": current.ID,
+				"fromUpstream": upstream.ID(),
+				"durationMs":   time.Since(started).Milliseconds(), "attempt": attempt}
+			if transient != nil {
+				fields["status"] = transient.status
+			}
+			s.logWarn("upstream rejected - fallback used", fields)
+		}
+		if !cfg.Security.UpstreamAllowed(currentUp.ID()) {
+			s.logWarn("upstream blocked by strict security policy", map[string]any{
+				"model": current.ID, "upstream": currentUp.ID(), "status": 403,
+				"durationMs": time.Since(started).Milliseconds(), "failoverBlocked": true})
+			msg := fmt.Sprintf("upstream %q is not allowed by strict security policy", currentUp.ID())
+			if len(cfg.Security.AllowedUpstreams) == 0 {
+				msg = "strict security mode blocks external LLM requests until security.allowedUpstreams explicitly permits a provider"
+			}
+			return nil, &forwardError{status: 403, typ: "security_policy_error", message: msg}
+		}
+
+		headers := http.Header{"Content-Type": {"application/json"}}
+		for k, v := range currentUp.RequestHeaders(&current, r.Header) {
+			headers.Set(k, v)
+		}
+		responsesWire := current.WireAPI == "responses" && currentUp.ResponsesURL() != ""
+		outURL := currentUp.ChatURL()
+		if responsesWire {
+			outURL = currentUp.ResponsesURL()
+		}
+		attemptBody := map[string]any{}
+		for k, v := range body {
+			attemptBody[k] = v
+		}
+		attemptBody["model"] = current.ID
+		attemptBody = clampMaxTokens(attemptBody, current)
+		transformed := currentUp.TransformRequestBody(attemptBody, current)
+		if transformed == nil {
+			transformed = attemptBody
+		}
+		encode := func(b map[string]any) []byte {
+			if responsesWire {
+				if v, err := protocols.ChatToResponsesBody(toJSONV(b), current.ID); err == nil {
+					return []byte(v.String())
+				}
+			}
+			data, _ := json.Marshal(b)
+			return data
+		}
+		outbound := encode(transformed)
+
+		if cfg.Security.Strict() && isExternalUpstream(currentUp) {
+			scan := security.Scan(string(outbound))
+			if scan.Blocked && cfg.Security.DLP == "redact" {
+				if red := security.Redact(string(outbound)); red != nil {
+					outbound = []byte(red.Body)
+					s.logWarn("secret guard redacted request", map[string]any{
+						"model": current.ID, "upstream": currentUp.ID(),
+						"dlpRedacted": true, "redactions": red.Count,
+						"secretTypes": red.SecretTypes})
+				}
+			} else if scan.Blocked {
+				s.logWarn("request blocked by secret guard", map[string]any{
+					"model": current.ID, "upstream": currentUp.ID(), "status": 422,
+					"durationMs": time.Since(started).Milliseconds(),
+					"dlpBlocked": true, "secretTypes": scan.SecretTypes})
+				return nil, &forwardError{status: 422, typ: "security_policy_error",
+					message: "request blocked by secret guard", secretTypes: scan.SecretTypes}
+			}
+		}
+
+		upRes, err := send(outURL, headers, outbound)
+		if err != nil {
+			transient = &forwardError{status: 502, message: "upstream request failed"}
+			next, ok := s.selectFailover(current, currentUp, tried, cfg, failoverAllowed, 502, started, "", comboQueue)
+			if !ok {
+				break
+			}
+			advance(next)
+			continue
+		}
+
+		// gate 429 on an unrecognised tool vocabulary: resend once shaped
+		if upRes.StatusCode == 429 {
+			peek, _ := io.ReadAll(io.LimitReader(upRes.Body, 1<<20))
+			rest, _ := io.ReadAll(upRes.Body)
+			_ = upRes.Body.Close()
+			upRes.Body = io.NopCloser(bytes.NewReader(append(peek, rest...)))
+			if gateToolsetRE.Match(peek) {
+				if shaped := currentUp.RetryShape(transformed, current); shaped != nil {
+					s.logWarn("upstream rejected the tool set, retrying with its own vocabulary",
+						map[string]any{"model": current.ID, "upstream": currentUp.ID(), "status": 429})
+					if res2, err2 := send(outURL, headers, encode(shaped)); err2 == nil {
+						upRes = res2
+					} else {
+						upRes = &http.Response{StatusCode: 502, Header: http.Header{},
+							Body: io.NopCloser(bytes.NewReader(nil))}
+					}
+				}
+			}
+		}
+
+		// same-model retry on 429/5xx within the total wait budget
+		var waitedMs int64
+		for retry := 0; retry < cfg.Retry.MaxRetries; retry++ {
+			retryable := failoverAllowed &&
+				(upRes.StatusCode == 429 || upRes.StatusCode >= 500) &&
+				upRes.Header.Get("x-should-retry") != "false"
+			if !retryable {
+				break
+			}
+			retryMs, ok := retryAfterMs(upRes.Header, "")
+			if !ok {
+				retryMs = min(int64(1000)<<retry, 8000)
+			}
+			if waitedMs+retryMs > int64(cfg.Retry.MaxTimeoutSeconds)*1000 {
+				break
+			}
+			s.logWarn("upstream transient failure, retrying same model after backoff",
+				map[string]any{"model": current.ID, "upstream": currentUp.ID(),
+					"status": upRes.StatusCode, "retry": retry + 1,
+					"maxRetries": cfg.Retry.MaxRetries, "retryMs": retryMs})
+			_, _ = io.Copy(io.Discard, upRes.Body)
+			_ = upRes.Body.Close()
+			wait := max(retryMs, 250)
+			select {
+			case <-time.After(time.Duration(wait) * time.Millisecond):
+			case <-ctx.Done():
+				return nil, &forwardError{status: 502, message: "upstream request failed"}
+			}
+			waitedMs += retryMs
+			res2, err2 := send(outURL, headers, outbound)
+			if err2 != nil {
+				upRes = &http.Response{StatusCode: 502, Header: http.Header{},
+					Body: io.NopCloser(bytes.NewReader(nil))}
+				break
+			}
+			upRes = res2
+		}
+
+		if upRes.StatusCode >= 400 {
+			text, _ := io.ReadAll(upRes.Body)
+			_ = upRes.Body.Close()
+			errMsg := fmt.Sprintf("upstream returned HTTP %d", upRes.StatusCode)
+			errCode := ""
+			var ej map[string]any
+			if json.Unmarshal(text, &ej) == nil {
+				if em, ok := ej["error"].(map[string]any); ok {
+					errCode, _ = em["code"].(string)
+				}
+				if errCode == "" {
+					errCode, _ = ej["error_type"].(string)
+				}
+				if !cfg.Security.Strict() {
+					if em, ok := ej["error"].(map[string]any); ok {
+						if m, ok := em["message"].(string); ok {
+							errMsg = m
+						}
+					} else if m, ok := ej["message"].(string); ok {
+						errMsg = m
+					} else if len(text) > 0 {
+						errMsg = string(text[:min(len(text), 256)])
+					}
+				}
+			} else if !cfg.Security.Strict() && len(text) > 0 {
+				errMsg = string(text[:min(len(text), 256)])
+			}
+			if errCode == "PAID_MODEL_AUTH_REQUIRED" {
+				s.logWarn("upstream rejected", map[string]any{"model": current.ID,
+					"upstream": currentUp.ID(), "status": upRes.StatusCode,
+					"durationMs": time.Since(started).Milliseconds(), "upstreamError": errMsg})
+				return nil, &forwardError{status: 401, message: fmt.Sprintf(
+					"%s is a paid %s model and needs a signed-in account with credits or a BYOK route "+
+						"(set KILO_API_KEY, or kiloApiKey + kiloModels in ~/.bansos/config.json, then restart). "+
+						"Anonymous access only covers free models, rate-limited per IP.",
+					current.ID, currentUp.ID())}
+			}
+			refused := upRes.StatusCode == 401 || upRes.StatusCode == 403
+			capability := (needsTools && toolsUnsupportedRE.MatchString(errMsg)) ||
+				(needsVision && visionUnsupported.MatchString(errMsg))
+			unavailable := errCode == "unavailable_model"
+			transientStatus := refused || unavailable || capability ||
+				upRes.StatusCode == 429 || upRes.StatusCode >= 500
+			if !transientStatus {
+				s.logWarn("upstream rejected", map[string]any{"model": current.ID,
+					"upstream": currentUp.ID(), "status": upRes.StatusCode,
+					"durationMs": time.Since(started).Milliseconds(), "upstreamError": errMsg})
+				return nil, &forwardError{status: upRes.StatusCode, message: errMsg}
+			}
+			switch {
+			case unavailable:
+				cat.MarkRateLimited(current.ID, 5*60_000)
+			case refused:
+				cat.MarkRefused(current.ID)
+			case upRes.StatusCode == 429:
+				ms, _ := retryAfterMs(upRes.Header, errMsg)
+				cat.MarkRateLimited(current.ID, int(ms))
+			}
+			transient = &forwardError{status: upRes.StatusCode, message: errMsg}
+			next, ok := s.selectFailover(current, currentUp, tried, cfg, failoverAllowed, upRes.StatusCode, started, errMsg, comboQueue)
+			if !ok {
+				break
+			}
+			advance(next)
+			continue
+		}
+
+		// 200 with an error envelope and no choices: fail over
+		if strings.Contains(upRes.Header.Get("Content-Type"), "json") {
+			data, _ := io.ReadAll(upRes.Body)
+			_ = upRes.Body.Close()
+			upRes.Body = io.NopCloser(bytes.NewReader(data))
+			var peek map[string]any
+			if json.Unmarshal(data, &peek) == nil {
+				if e, hasErr := peek["error"]; hasErr && e != nil {
+					if _, hasChoices := peek["choices"]; !hasChoices {
+						msg := "upstream returned an error under HTTP 200"
+						if em, ok := e.(map[string]any); ok {
+							if m, ok := em["message"].(string); ok {
+								msg = m
+							}
+						}
+						transient = &forwardError{status: 502, message: msg}
+						next, ok := s.selectFailover(current, currentUp, tried, cfg, failoverAllowed, 502, started, msg, comboQueue)
+						if !ok {
+							break
+						}
+						advance(next)
+						continue
+					}
+				}
+			}
+		}
+
+		peeked, peekErr := peekStreamError(upRes)
+		if peekErr != "" {
+			transient = &forwardError{status: 502, message: peekErr}
+			next, ok := s.selectFailover(current, currentUp, tried, cfg, failoverAllowed, 502, started, peekErr, comboQueue)
+			if !ok {
+				break
+			}
+			advance(next)
+			continue
+		}
+		upRes = peeked
+
+		forcedStream := !boolField(body, "stream") && boolField(transformed, "stream")
+		final := upRes
+		if responsesWire {
+			final = s.responsesToChat(upRes, current.ID, boolField(body, "stream") || forcedStream)
+			if forcedStream {
+				final = streamToChatResponse(final, current.ID)
+			}
+		} else if forcedStream {
+			final = streamToChatResponse(upRes, current.ID)
+		}
+		return &forwardResult{res: final, model: current, upstream: currentUp}, nil
+	}
+	if transient != nil {
+		return nil, transient
+	}
+	return nil, &forwardError{status: 502, message: "no upstream candidates left"}
+}
+
+// responsesToChat translates a responses-wire reply back to chat shape:
+// JSON via protocols.ToChatResponse, SSE via the chat stream decoder.
+func (s *Server) responsesToChat(res *http.Response, modelID string, stream bool) *http.Response {
+	if !stream || strings.Contains(res.Header.Get("Content-Type"), "json") {
+		data, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		v, err := jsonv.Parse(data)
+		if err == nil {
+			if chat, err2 := protocols.ToChatResponse(v, modelID); err2 == nil {
+				return &http.Response{StatusCode: res.StatusCode,
+					Header: http.Header{"Content-Type": {"application/json"}},
+					Body:   io.NopCloser(strings.NewReader(chat.String()))}
+			}
+		}
+		return &http.Response{StatusCode: res.StatusCode,
+			Header: http.Header{"Content-Type": {"application/json"}},
+			Body:   io.NopCloser(bytes.NewReader(data))}
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		defer res.Body.Close()
+		dec := protocols.NewChatStreamDecoder(modelID)
+		write := func(chunks []jsonv.Value) {
+			for _, c := range chunks {
+				fmt.Fprintf(pw, "data: %s\n\n", c.String())
+			}
+		}
+		_ = readFrames(res.Body, func(frame string) bool {
+			write(dec.Push(frame))
+			return true
+		})
+		write(dec.Finish())
+		fmt.Fprint(pw, "data: [DONE]\n\n")
+	}()
+	return &http.Response{StatusCode: res.StatusCode,
+		Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: pr}
+}
+
+// ---- shared handler bits ----
+
+func (s *Server) readJSONBody(w http.ResponseWriter, r *http.Request) (map[string]any, []byte, bool) {
+	data, err := s.readBody(r, s.bodyCap())
+	if err != nil {
+		s.sendJSON(w, r, 413, errBody("request body too large"), nil)
+		return nil, nil, false
+	}
+	var body map[string]any
+	if json.Unmarshal(data, &body) != nil || body == nil {
+		// distinguish invalid JSON from a non-object: protocols report the latter
+		var anyV any
+		if json.Unmarshal(data, &anyV) != nil {
+			s.sendJSON(w, r, 400, errBody("invalid JSON body"), nil)
+			return nil, nil, false
+		}
+		body = map[string]any{}
+	}
+	return body, data, true
+}
+
+func (s *Server) sendForwardError(w http.ResponseWriter, r *http.Request, fe *forwardError) {
+	typ := fe.typ
+	if typ == "" {
+		typ = "upstream_error"
+	}
+	body := map[string]any{"error": map[string]any{
+		"message": fe.message, "type": typ, "status": fe.status}}
+	if len(fe.secretTypes) > 0 {
+		body["secret_types"] = fe.secretTypes
+	}
+	s.sendJSON(w, r, fe.status, body, nil)
+}
+
+func anthropicErrorType(status int) string {
+	switch {
+	case status == 401:
+		return "authentication_error"
+	case status == 403:
+		return "permission_error"
+	case status == 404:
+		return "not_found_error"
+	case status == 413:
+		return "request_too_large"
+	case status == 429:
+		return "rate_limit_error"
+	case status == 503 || status == 529:
+		return "overloaded_error"
+	case status >= 500:
+		return "api_error"
+	default:
+		return "invalid_request_error"
+	}
+}
+
+func (s *Server) sendAnthropicError(w http.ResponseWriter, r *http.Request, status int, msg string, secretTypes []string) {
+	body := map[string]any{"type": "error", "error": map[string]any{
+		"type": anthropicErrorType(status), "message": msg}}
+	if len(secretTypes) > 0 {
+		body["secret_types"] = secretTypes
+	}
+	s.sendJSON(w, r, status, body, nil)
+}
+
+func (s *Server) sourceOf(model string) string {
+	if m, ok := s.Catalog().Resolve(model); ok {
+		return m.Source
+	}
+	return "unknown"
+}
+
+func writeSSEHead(w http.ResponseWriter, r *http.Request, status int) {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	for k, v := range corsHeadersForOrigin(r.Header.Get("Origin")) {
+		h.Set(k, v)
+	}
+	w.WriteHeader(status)
+}
+
+func flush(w http.ResponseWriter) {
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// ---- POST /v1/chat/completions ----
+
+type chatFoldState struct {
+	sawContent, sawToolCalls bool
+	reasoning                strings.Builder
+	envelope                 map[string]any
+	finishReason             string
+	usage                    *tokenUsage
+}
+
+func (st *chatFoldState) inspect(frame string) (finished bool) {
+	data, ok := frameData(frame)
+	if !ok || data == "[DONE]" {
+		return false
+	}
+	var v map[string]any
+	if json.Unmarshal([]byte(data), &v) != nil {
+		return false
+	}
+	if v["id"] != nil || v["model"] != nil {
+		st.envelope = map[string]any{"id": v["id"], "model": v["model"], "created": v["created"]}
+	}
+	if u := extractUsage(v); u != nil {
+		st.usage = u
+	}
+	choices, _ := v["choices"].([]any)
+	if len(choices) == 0 {
+		return false
+	}
+	choice, _ := choices[0].(map[string]any)
+	if fr, ok := choice["finish_reason"].(string); ok && fr != "" {
+		finished = true
+		st.finishReason = fr
+	}
+	delta, _ := choice["delta"].(map[string]any)
+	if delta == nil {
+		return finished
+	}
+	if tcs, ok := delta["tool_calls"].([]any); ok && len(tcs) > 0 {
+		st.sawToolCalls = true
+	}
+	if c, ok := delta["content"].(string); ok && c != "" {
+		st.sawContent = true
+		return finished
+	}
+	if rc, ok := delta["reasoning_content"].(string); ok && rc != "" {
+		st.reasoning.WriteString(rc)
+	} else if rc, ok := delta["reasoning"].(string); ok {
+		st.reasoning.WriteString(rc)
+	}
+	return finished
+}
+
+func (st *chatFoldState) foldedFrame() string {
+	id, _ := st.envelope["id"].(string)
+	if id == "" {
+		id = "chatcmpl-reasoning-fold"
+	}
+	model, _ := st.envelope["model"].(string)
+	created, _ := st.envelope["created"].(float64)
+	if created == 0 {
+		created = float64(time.Now().Unix())
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"id": id, "object": "chat.completion.chunk", "created": int64(created), "model": model,
+		"choices": []any{map[string]any{"index": 0,
+			"delta":         map[string]any{"role": "assistant", "content": st.reasoning.String()},
+			"finish_reason": nil}}})
+	return "data: " + string(payload) + "\n\n"
+}
+
+func (st *chatFoldState) budgetFrame() string {
+	id, _ := st.envelope["id"].(string)
+	if id == "" {
+		id = "chatcmpl-reasoning-budget"
+	}
+	model, _ := st.envelope["model"].(string)
+	created, _ := st.envelope["created"].(float64)
+	if created == 0 {
+		created = float64(time.Now().Unix())
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"id": id, "object": "chat.completion.chunk", "created": int64(created), "model": model,
+		"error": map[string]any{
+			"message": fmt.Sprintf("model spent its whole output budget on reasoning and returned no answer "+
+				"(max_tokens reached after %d reasoning characters). "+
+				"raise max_tokens or pick a model without reasoning", st.reasoning.Len()),
+			"type": "reasoning_budget_exhausted", "code": "reasoning_budget_exhausted"}})
+	return "data: " + string(payload) + "\n\n"
+}
+
+// streamChatOut pipes a chat SSE reply with the budget-retry gate,
+// reasoning fold and a guaranteed terminating [DONE]. Returns the fold
+// state; retryBody, when non-nil and the turn came back silent, is
+// re-forwarded once with a wider budget instead of emitting the frames.
+func (s *Server) streamChatOut(w http.ResponseWriter, r *http.Request,
+	res *http.Response, current upstreams.ModelDef,
+	retry func(reason string) *http.Response) (*chatFoldState, bool) {
+	st := &chatFoldState{envelope: map[string]any{}}
+	var buffered []string
+	bufferedBytes := 0
+	decided := retry == nil
+	sawDone := false
+	folded := false
+	write := func(frame string) {
+		_, _ = io.WriteString(w, frame)
+		if !strings.HasSuffix(frame, "\n\n") {
+			_, _ = io.WriteString(w, "\n")
+		}
+		flush(w)
+	}
+	foldIfNothingElse := func() {
+		if folded {
+			return
+		}
+		folded = true
+		if st.sawContent || st.sawToolCalls || st.reasoning.Len() == 0 {
+			return
+		}
+		if st.finishReason == "length" {
+			s.logWarn("reasoning budget exhausted", map[string]any{
+				"model":          fmt.Sprint(st.envelope["model"]),
+				"reasoningChars": st.reasoning.Len()})
+			write(st.budgetFrame())
+			return
+		}
+		write(st.foldedFrame())
+	}
+	emit := func(frame string) {
+		data, _ := frameData(frame)
+		if data == "[DONE]" {
+			sawDone = true
+			foldIfNothingElse()
+		} else if st.inspect(frame) {
+			foldIfNothingElse()
+		}
+		write(frame + "\n")
+	}
+	err := readFrames(res.Body, func(frame string) bool {
+		if r.Context().Err() != nil {
+			return false
+		}
+		if decided {
+			emit(frame)
+			return true
+		}
+		// gate: hold frames until content/tool calls prove the turn alive
+		probe := &chatFoldState{envelope: map[string]any{}}
+		*probe = *st
+		probe.inspect(frame)
+		*st = *probe
+		buffered = append(buffered, frame)
+		bufferedBytes += len(frame)
+		if st.sawContent || st.sawToolCalls || bufferedBytes > 64*1024 {
+			decided = true
+			frames := buffered
+			buffered = nil
+			// replay through emit without double-inspecting usage etc.:
+			// state already reflects these frames, so write raw
+			for _, f := range frames {
+				if data, _ := frameData(f); data == "[DONE]" {
+					sawDone = true
+					foldIfNothingElse()
+				}
+				write(f + "\n")
+			}
+		}
+		return true
+	})
+	_ = res.Body.Close()
+	if !decided {
+		silent := !st.sawContent && !st.sawToolCalls
+		reason := ""
+		if st.finishReason == "length" && silent && current.Reasoning {
+			reason = "length"
+		} else if st.finishReason == "stop" && silent && st.reasoning.Len() == 0 {
+			reason = "stop"
+		}
+		if reason != "" && retry != nil {
+			if again := retry(reason); again != nil {
+				st2, failed2 := s.streamChatOut(w, r, again, current, nil)
+				return st2, failed2
+			}
+		}
+		for _, f := range buffered {
+			if data, _ := frameData(f); data == "[DONE]" {
+				sawDone = true
+				foldIfNothingElse()
+			}
+			write(f + "\n")
+		}
+	}
+	foldIfNothingElse()
+	if !sawDone {
+		_, _ = io.WriteString(w, "\ndata: [DONE]\n\n")
+		flush(w)
+	}
+	return st, err != nil && r.Context().Err() == nil
+}
+
+func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
+	client := DetectHarness(r)
+	_, raw, ok := s.readJSONBody(w, r)
+	if !ok {
+		return
+	}
+	parsedV, _ := jsonv.Parse(raw)
+	parsed, perr := parseResult(protocols.ParseChatTurn(parsedV))
+	if perr != "" {
+		s.sendJSON(w, r, 400, errBody(perr), nil)
+		return
+	}
+	model := strField(parsed, "model")
+	stream := boolField(parsed, "stream")
+	started := time.Now()
+	supportsDev := false
+	if m, ok := s.Catalog().Resolve(model); ok {
+		supportsDev = m.Compat.SupportsDeveloperRole
+	}
+	sanitizedV, _ := protocols.SanitizeChatBody(parsedV, supportsDev)
+	sanitized := mapFromJSONV(sanitizedV)
+	if stream {
+		sanitized["stream_options"] = map[string]any{"include_usage": true}
+	}
+	flight := s.startFlight(client, model, s.sourceOf(model))
+	defer s.endFlight(flight)
+
+	result, fe := s.forward(r, model, sanitized)
+	if fe != nil {
+		s.recordError("chat", model, model, s.sourceOf(model), fe.status, started, client)
+		s.sendForwardError(w, r, fe)
+		return
+	}
+	current, currentUp := result.model, result.upstream
+	requestedID := model
+	if m, ok := s.Catalog().Resolve(model); ok {
+		requestedID = m.ID
+	}
+	s.logInfo("chat -> upstream", map[string]any{
+		"model": current.ID, "upstream": currentUp.ID(), "stream": stream})
+
+	if !stream {
+		data, _ := io.ReadAll(result.res.Body)
+		_ = result.res.Body.Close()
+		out := data
+		var usage *tokenUsage
+		var v map[string]any
+		if json.Unmarshal(data, &v) == nil {
+			usage = extractUsage(v)
+			if choices, ok := v["choices"].([]any); ok && len(choices) > 0 {
+				if choice, ok := choices[0].(map[string]any); ok {
+					if msg, ok := choice["message"].(map[string]any); ok {
+						content, _ := msg["content"].(string)
+						tcs, _ := msg["tool_calls"].([]any)
+						if content == "" && len(tcs) == 0 {
+							if rt, err := protocols.ExtractReasoningText(toJSONV(msg)); err == nil && rt != "" {
+								msg["content"] = rt
+								out, _ = json.Marshal(v)
+							}
+						}
+					}
+				}
+			}
+		}
+		s.recordCompletion("chat", "chat done", current.ID, requestedID, currentUp.ID(), usage, started, client)
+		h := w.Header()
+		ct := result.res.Header.Get("Content-Type")
+		if ct == "" {
+			ct = "application/json"
+		}
+		h.Set("Content-Type", ct)
+		for k, v := range corsHeadersForOrigin(r.Header.Get("Origin")) {
+			h.Set(k, v)
+		}
+		w.WriteHeader(result.res.StatusCode)
+		_, _ = w.Write(out)
+		return
+	}
+
+	writeSSEHead(w, r, result.res.StatusCode)
+	retry := func(reason string) *http.Response {
+		field := ""
+		if _, ok := sanitized["max_completion_tokens"].(float64); ok {
+			field = "max_completion_tokens"
+		} else if _, ok := sanitized["max_tokens"].(float64); ok {
+			field = "max_tokens"
+		}
+		if field == "" {
+			return nil
+		}
+		capVal := sanitized[field].(float64)
+		wider := capVal * 2
+		if current.MaxTokens > 0 {
+			wider = math.Min(wider, float64(current.MaxTokens))
+		}
+		if wider <= capVal {
+			return nil
+		}
+		msg := "empty turn, retrying once"
+		if reason == "length" {
+			msg = "reasoning budget exhausted, retrying wider"
+		}
+		s.logWarn(msg, map[string]any{"model": current.ID, "upstream": currentUp.ID(),
+			"from": capVal, "to": wider})
+		widerBody := map[string]any{}
+		for k, v := range sanitized {
+			widerBody[k] = v
+		}
+		widerBody[field] = wider
+		again, fe2 := s.forward(r, model, widerBody)
+		if fe2 != nil {
+			return nil
+		}
+		return again.res
+	}
+	st, failed := s.streamChatOut(w, r, result.res, current, retry)
+	if r.Context().Err() != nil {
+		return
+	}
+	if failed {
+		s.logWarn("upstream stream interrupted", map[string]any{
+			"model": current.ID, "upstream": currentUp.ID(), "status": 502})
+		s.recordError("chat", current.ID, requestedID, currentUp.ID(), 502, started, client)
+		return
+	}
+	s.recordCompletion("chat", "chat done", current.ID, requestedID, currentUp.ID(), st.usage, started, client)
+}
+
+// ---- POST /v1/responses ----
+
+func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
+	client := DetectHarness(r)
+	_, raw, ok := s.readJSONBody(w, r)
+	if !ok {
+		return
+	}
+	parsedV, _ := jsonv.Parse(raw)
+	parsed, perr := parseResult(protocols.ParseResponsesTurn(parsedV))
+	if perr != "" {
+		s.sendJSON(w, r, 400, errBody(perr), nil)
+		return
+	}
+	model := strField(parsed, "model")
+	stream := boolField(parsed, "stream")
+	started := time.Now()
+	supportsDev := false
+	if m, ok := s.Catalog().Resolve(model); ok {
+		supportsDev = m.Compat.SupportsDeveloperRole
+	}
+	messages := []any{}
+	if sys := strField(parsed, "system"); sys != "" {
+		messages = append(messages, map[string]any{"role": "system", "content": sys})
+	}
+	if msgs, ok := parsed["messages"].([]any); ok {
+		for _, mv := range msgs {
+			m, _ := mv.(map[string]any)
+			if m == nil {
+				continue
+			}
+			out := map[string]any{"role": m["role"]}
+			switch content := m["content"].(type) {
+			case string:
+				out["content"] = content
+			case []any:
+				parts := []any{}
+				for _, pv := range content {
+					p, _ := pv.(map[string]any)
+					if p == nil {
+						continue
+					}
+					if p["type"] == "text" {
+						parts = append(parts, p)
+					} else {
+						parts = append(parts, map[string]any{"type": "image_url",
+							"image_url": map[string]any{"url": p["url"]}})
+					}
+				}
+				out["content"] = parts
+			default:
+				out["content"] = content
+			}
+			if id, ok := m["toolCallId"]; ok {
+				out["tool_call_id"] = id
+			}
+			if m["role"] == "assistant" {
+				thinking, _ := m["thinking"].(string)
+				out["reasoning_content"] = thinking
+			}
+			if tcs, ok := m["toolCalls"].([]any); ok {
+				calls := []any{}
+				for _, tcv := range tcs {
+					tc, _ := tcv.(map[string]any)
+					calls = append(calls, map[string]any{"id": tc["id"], "type": "function",
+						"function": map[string]any{"name": tc["name"], "arguments": tc["arguments"]}})
+				}
+				out["tool_calls"] = calls
+			}
+			messages = append(messages, out)
+		}
+	}
+	chatBody := map[string]any{"model": model, "messages": messages, "stream": stream}
+	if tools, ok := parsed["tools"].([]any); ok && len(tools) > 0 {
+		out := []any{}
+		for _, tv := range tools {
+			t, _ := tv.(map[string]any)
+			out = append(out, map[string]any{"type": "function", "function": map[string]any{
+				"name": t["name"], "description": t["description"], "parameters": t["parameters"]}})
+		}
+		chatBody["tools"] = out
+	}
+	if mt, ok := parsed["maxTokens"].(float64); ok && mt != 0 {
+		chatBody["max_tokens"] = mt
+	}
+	if re := strField(parsed, "reasoningEffort"); re != "" {
+		chatBody["reasoning_effort"] = re
+	}
+	sanitizedV, _ := protocols.SanitizeChatBody(toJSONV(chatBody), supportsDev)
+	sanitized := mapFromJSONV(sanitizedV)
+	if stream {
+		sanitized["stream_options"] = map[string]any{"include_usage": true}
+	}
+	flight := s.startFlight(client, model, s.sourceOf(model))
+	defer s.endFlight(flight)
+
+	result, fe := s.forward(r, model, sanitized)
+	if fe != nil {
+		s.recordError("responses", model, model, s.sourceOf(model), fe.status, started, client)
+		s.sendForwardError(w, r, fe)
+		return
+	}
+	current, currentUp := result.model, result.upstream
+	requestedID := model
+	if m, ok := s.Catalog().Resolve(model); ok {
+		requestedID = m.ID
+	}
+	s.logInfo("responses -> upstream", map[string]any{
+		"model": current.ID, "upstream": currentUp.ID(), "stream": stream})
+
+	if !stream {
+		data, _ := io.ReadAll(result.res.Body)
+		_ = result.res.Body.Close()
+		var v map[string]any
+		if json.Unmarshal(data, &v) != nil {
+			s.sendJSON(w, r, 502, errBody("invalid upstream response"), nil)
+			return
+		}
+		s.recordCompletion("responses", "responses done", current.ID, requestedID,
+			currentUp.ID(), extractUsage(v), started, client)
+		out, err := protocols.RenderResponse(toJSONV(v), current.ID)
+		if err != nil {
+			s.sendJSON(w, r, 502, errBody("invalid upstream response"), nil)
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", "application/json")
+		for k, v := range corsHeadersForOrigin(r.Header.Get("Origin")) {
+			h.Set(k, v)
+		}
+		w.WriteHeader(result.res.StatusCode)
+		_, _ = io.WriteString(w, out.String())
+		return
+	}
+
+	writeSSEHead(w, r, 200)
+	tools := protocols.CallerToolsFromBody(toJSONV(sanitized))
+	encoder := protocols.NewResponsesEncoder(current.ID, tools)
+	startedEnc := false
+	failed := false
+	failMsg := ""
+	var streamUsage *tokenUsage
+	writeAll := func(events []string) {
+		for _, ev := range events {
+			_, _ = io.WriteString(w, ev)
+		}
+		flush(w)
+	}
+	err := readFrames(result.res.Body, func(frame string) bool {
+		if r.Context().Err() != nil {
+			return false
+		}
+		data, ok := frameData(frame)
+		if !ok || data == "[DONE]" {
+			return true
+		}
+		var v map[string]any
+		if json.Unmarshal([]byte(data), &v) != nil {
+			return true
+		}
+		if !startedEnc {
+			startedEnc = true
+			writeAll(encoder.Start())
+		}
+		if msg := sseErrorMessage(v); msg != "" {
+			failed, failMsg = true, msg
+			s.logWarn("upstream stream error", map[string]any{
+				"model": current.ID, "upstream": currentUp.ID(), "upstreamError": msg})
+			return false
+		}
+		if u := extractUsage(v); u != nil {
+			streamUsage = u
+		}
+		writeAll(encoder.Push(toJSONV(v)))
+		return true
+	})
+	_ = result.res.Body.Close()
+	if err != nil && r.Context().Err() == nil {
+		s.logWarn("upstream stream interrupted", map[string]any{
+			"model": current.ID, "upstream": currentUp.ID(), "status": 502})
+	}
+	if failed {
+		writeAll(encoder.Fail(failMsg))
+	} else {
+		if !startedEnc {
+			writeAll(encoder.Start())
+		}
+		writeAll(encoder.Finish())
+	}
+	if failed {
+		s.recordError("responses", current.ID, requestedID, currentUp.ID(), 502, started, client)
+	} else if r.Context().Err() == nil {
+		s.recordCompletion("responses", "responses done", current.ID, requestedID,
+			currentUp.ID(), streamUsage, started, client)
+	}
+}
+
+// ---- POST /v1/messages ----
+
+func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
+	client := DetectHarness(r)
+	_, raw, ok := s.readJSONBody(w, r)
+	if !ok {
+		return
+	}
+	parsedV, _ := jsonv.Parse(raw)
+	parsed, perr := parseResult(protocols.ParseAnthropicRequest(parsedV))
+	if perr != "" {
+		s.sendAnthropicError(w, r, 400, perr, nil)
+		return
+	}
+	model := strField(parsed, "model")
+	stream := boolField(parsed, "stream")
+	resolved, found := s.Catalog().Resolve(model)
+	if !found {
+		s.sendAnthropicError(w, r, 400, "unknown model: "+model, nil)
+		return
+	}
+	if s.Catalog().UpstreamBySource(resolved.Source) == nil {
+		s.sendAnthropicError(w, r, 502, "no upstream for source: "+resolved.Source, nil)
+		return
+	}
+	started := time.Now()
+	chatBody, _ := parsed["chatBody"].(map[string]any)
+	if chatBody == nil {
+		chatBody = map[string]any{}
+	}
+	chatBody["model"] = resolved.ID
+	flight := s.startFlight(client, model, resolved.Source)
+	defer s.endFlight(flight)
+
+	result, fe := s.forward(r, model, chatBody)
+	if fe != nil {
+		s.recordError("anthropic", model, model, resolved.Source, fe.status, started, client)
+		s.sendAnthropicError(w, r, fe.status, fe.message, fe.secretTypes)
+		return
+	}
+	current, currentUp := result.model, result.upstream
+	s.logInfo("anthropic -> upstream", map[string]any{
+		"model": current.ID, "upstream": currentUp.ID(), "stream": stream})
+
+	if !stream {
+		data, _ := io.ReadAll(result.res.Body)
+		_ = result.res.Body.Close()
+		var v map[string]any
+		if json.Unmarshal(data, &v) != nil {
+			s.sendAnthropicError(w, r, 502, "invalid upstream response", nil)
+			return
+		}
+		msg, err := protocols.OpenAiCompletionToAnthropicMessage(toJSONV(v), current.ID)
+		if err != nil {
+			s.sendAnthropicError(w, r, 502, "invalid upstream response", nil)
+			return
+		}
+		s.recordCompletion("anthropic", "anthropic done", current.ID, resolved.ID,
+			currentUp.ID(), extractUsage(v), started, client)
+		members := []jsonv.Member{}
+		for _, k := range msg.Keys() {
+			val, _ := msg.Get(k)
+			members = append(members, jsonv.Member{Key: k, Value: val})
+		}
+		h := w.Header()
+		h.Set("Content-Type", "application/json")
+		for k, v := range corsHeadersForOrigin(r.Header.Get("Origin")) {
+			h.Set(k, v)
+		}
+		w.WriteHeader(result.res.StatusCode)
+		_, _ = io.WriteString(w, jsonv.Object(members...).String())
+		return
+	}
+
+	writeSSEHead(w, r, result.res.StatusCode)
+	tools := protocols.CallerToolsFromBody(toJSONV(chatBody))
+	encoder := protocols.NewAnthropicEncoder(current.ID, tools)
+	startedEnc := false
+	failed := false
+	failMsg := ""
+	var streamUsage *tokenUsage
+	writeAll := func(events []string) {
+		for _, ev := range events {
+			_, _ = io.WriteString(w, ev)
+		}
+		flush(w)
+	}
+	err := readFrames(result.res.Body, func(frame string) bool {
+		if r.Context().Err() != nil {
+			return false
+		}
+		data, ok := frameData(frame)
+		if !ok {
+			return true
+		}
+		if data == "[DONE]" {
+			return false
+		}
+		var v map[string]any
+		if json.Unmarshal([]byte(data), &v) != nil {
+			return true
+		}
+		if !startedEnc {
+			startedEnc = true
+			writeAll(encoder.Start())
+		}
+		if msg := sseErrorMessage(v); msg != "" {
+			failed, failMsg = true, msg
+			s.logWarn("upstream stream error", map[string]any{
+				"model": current.ID, "upstream": currentUp.ID(), "upstreamError": msg})
+			return false
+		}
+		if u := extractUsage(v); u != nil {
+			streamUsage = u
+		}
+		writeAll(encoder.Push(toJSONV(v)))
+		return true
+	})
+	_ = result.res.Body.Close()
+	if err != nil && r.Context().Err() == nil {
+		s.logWarn("upstream stream interrupted", map[string]any{
+			"model": current.ID, "upstream": currentUp.ID(), "status": 502})
+	}
+	if !startedEnc {
+		writeAll(encoder.Start())
+	}
+	if failed {
+		writeAll(encoder.Fail(failMsg))
+	} else {
+		writeAll(encoder.Finish())
+	}
+	if failed {
+		s.recordError("anthropic", current.ID, resolved.ID, currentUp.ID(), 502, started, client)
+	} else if r.Context().Err() == nil {
+		s.recordCompletion("anthropic", "anthropic done", current.ID, resolved.ID,
+			currentUp.ID(), streamUsage, started, client)
+	}
+}
