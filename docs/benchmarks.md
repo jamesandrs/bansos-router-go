@@ -1,21 +1,18 @@
 # Benchmarks — bansos-router-go vs bansos-router (TS fork)
 
-Measured 2026-12-19 on Muse's local machine (x86_64, 4 vCPU), Go binary
-built from `9a0ec10` (`GOEXPERIMENT=nogreenteagc CGO_ENABLED=0 -trimpath
--ldflags "-s -w"`), TS daemon from `dist/cli/index.js` under Bun 1.4.4
-(Node v24.22.1 where noted). Fresh `BANSOS_DIR` per run, loopback only.
-Upstream egress was unavailable during the run, so both daemons served
-their seeded catalog — these numbers cover local daemon overhead, not
-provider latency.
+Measured 2026-12-19 on Muse's local machine, re-run and verified
+in-session. Go: released v0.1.0 binary via install.sh. Original:
+`npm i bansos-router` (0.6.5, per its docs) run under Bun 1.4.4
+(Bun required for Zen). Fresh `BANSOS_DIR`, loopback.
 
 | Metric | bansos-go (Go) | bansos-router (TS/Bun) |
 |---|---|---|
 | Install footprint | **12.5 MB single static binary**, no runtime | 0.96 MB `dist/` + Bun (~103 MB) or Node (~122 MB) runtime |
-| Cold start to `/healthz` (median of 3) | **33 ms** (52/24/33) | 81 ms (110/81/77) |
-| `--version` (median of 20) | **21.6 ms** | 50.0 ms Bun, 156.5 ms Node |
-| Idle RSS (after catalog refresh) | 79–82 MB | **40–42 MB** |
-| `GET /healthz` median / p95 (200 req) | **0.38 / 0.60 ms** (~2,442 req/s sequential) | 0.42 / 0.98 ms (~1,913 req/s) |
-| `GET /v1/models` median / p95 (200 req) | 0.72 / 1.18 ms (~1,262 req/s) | **0.33 / 0.59 ms** (~2,720 req/s) |
+| Cold start to `/healthz` (median of 3, incl. spawn) | **79 ms** (111/77/79) | 169 ms (752/167/169) |
+| `--version` (median of 20) | **21.0 ms** | 49.0 ms (Bun) |
+| Idle RSS (approx, process group) | ~102 MB | **~57 MB** |
+| `GET /healthz` median / p95 (100 req) | **0.40 / 0.65 ms** | 0.76 / 1.52 ms |
+| `GET /v1/models` median / p95 (100 req) | 0.77 / 0.99 ms | **0.41 / 0.82 ms** |
 
 Honest read: Go wins on footprint, startup, and health-check latency;
 the TS/Bun daemon currently uses about half the idle memory and serves
