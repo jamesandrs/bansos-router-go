@@ -1,0 +1,19 @@
+# Dependabot: propose action + Go module updates as PRs instead of
+# silently floating on mutable tags. Workflow actions are pinned to
+# commit SHAs in .github/workflows/; Dependabot bumps the SHA + the
+# version comment together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

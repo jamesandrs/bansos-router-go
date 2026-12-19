@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- CI/release workflow overhaul: least-privilege permissions,
+  concurrency control, actions pinned to commit SHAs with Dependabot
+  updates (actions + Go modules), Go/Bun versions pinned from
+  `go.mod`/lockfile, categorized GoReleaser release notes
+  (Added/Fixed/Changed/Documentation/Maintenance), validated manual
+  release dispatch, and idempotent re-runs. CI failures never open
+  issues.
+
 ## v0.1.0 — 2026-12-19
 
 First release. Go port of bansos-router (original:

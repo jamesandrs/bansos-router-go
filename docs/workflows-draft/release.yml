@@ -1,61 +1,108 @@
-# DRAFT — Jayden commits this to .github/workflows/release.yml himself
-# (Muse GitHub App lacks Workflows write permission).
-# Tag/manual only: never per-commit (Actions budget).
+# Release: GoReleaser archives/checksums + Termux packages and flat
+# apt/pacman repo indices, with categorized release notes (see
+# .goreleaser.yml changelog groups).
+# Tag/manual only: never per-commit (Actions budget). A failed run
+# never opens an issue. Re-running for the same tag is idempotent
+# (GoReleaser replaces the release, Termux assets re-upload).
 name: Release
+
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without v prefix (manual run; tag must exist)"
+        description: "Version without v prefix (tag must already exist)"
         required: true
+        type: string
+
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   release:
+    name: GoReleaser + Termux packages
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-      - uses: oven-sh/setup-bun@v2
-      - name: Build dashboard (Bun, no npm)
+      - name: Resolve + validate version
+        id: version
         env:
-          BANSOS_VERSION: ${{ inputs.version || github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          cd web
+          version="${INPUT_VERSION:-${REF_NAME#v}}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::bad version: $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.version.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      - name: Build dashboard (Bun, no npm)
+        working-directory: web
+        env:
+          BANSOS_VERSION: ${{ steps.version.outputs.version }}
+        run: |
           bun install --frozen-lockfile
           bun run build
+
       - name: Vet + test (confirm only; fixes verified locally first)
         run: |
           go vet ./...
           go test ./...
-      - name: GoReleaser (archives + checksums + GitHub release)
-        uses: goreleaser/goreleaser-action@v6
+
+      - name: GoReleaser (archives + checksums + categorized notes)
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: v2.20.6
           args: release --clean
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+
       - name: Termux packages + flat repo indices
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version="${{ inputs.version }}"
-          if [ -z "$version" ]; then version="${GITHUB_REF_NAME#v}"; fi
           mkdir -p dist-termux
-          tar -xzf "dist/bansos-go_${version}_android_arm64.tar.gz" -C dist-termux bansos-go
-          scripts/package-termux.sh dist-termux/bansos-go "$version" dist-termux
+          tar -xzf "dist/bansos-go_${VERSION}_android_arm64.tar.gz" -C dist-termux bansos-go
+          chmod +x scripts/package-termux.sh scripts/make-repos.sh
+          scripts/package-termux.sh dist-termux/bansos-go "$VERSION" dist-termux
           rm dist-termux/bansos-go
           scripts/make-repos.sh dist-termux dist-termux
           (cd dist-termux && sha256sum bansos-go_* bansos-go-* > SHA256SUMS-termux.txt)
+
       - name: Upload Termux assets to release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          version="${{ inputs.version }}"
-          if [ -z "$version" ]; then version="${GITHUB_REF_NAME#v}"; fi
-          gh release upload "v$version" dist-termux/* --clobber
+          gh release upload "$TAG" dist-termux/* --clobber
+          url="$(gh release view "$TAG" --json url --jq .url)"
+          echo "### 🚀 Released [$TAG]($url)" >> "$GITHUB_STEP_SUMMARY"

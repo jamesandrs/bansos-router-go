@@ -31,10 +31,46 @@ release:
   github:
     owner: jamesandrs
     name: bansos-router-go
+  # Re-running the release workflow for the same tag replaces the
+  # release instead of failing; Termux assets are re-uploaded after.
+  mode: replace
+  header: |
+    ## What's changed
+  footer: |
+    ## Install
+
+    ```sh
+    # desktop + Termux (auto-detects; Termux registers the flat apt/pacman repo)
+    curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh
+    ```
+
+    Termux `.deb`/`.pkg.tar.xz` packages and flat apt/pacman repo
+    indices are attached below alongside the archives. Verify
+    downloads against `checksums.txt` (archives) and
+    `SHA256SUMS-termux.txt` (Termux packages).
   # Termux .deb/.pkg.tar.xz + repo indices are built by
   # scripts/package-termux.sh + scripts/make-repos.sh and uploaded by
   # the release workflow alongside these archives.
+# Categorized by Conventional Commit type, newest first. Nothing is
+# filtered out: Added / Fixed / Changed / Documentation / Maintenance
+# cover the types this repo uses, everything else lands in Other.
 changelog:
-  sort: asc
-  filters:
-    exclude: ["^docs:", "^test:", "^chore:"]
+  sort: desc
+  groups:
+    - title: "✨ Added"
+      regexp: '^feat(\(.+\))?!?:'
+      order: 0
+    - title: "🐛 Fixed"
+      regexp: '^fix(\(.+\))?!?:'
+      order: 1
+    - title: "🔧 Changed"
+      regexp: '^(perf|refactor|style|revert)(\(.+\))?!?:'
+      order: 2
+    - title: "📚 Documentation"
+      regexp: '^docs(\(.+\))?!?:'
+      order: 3
+    - title: "🧹 Maintenance"
+      regexp: '^(chore|ci|build|test)(\(.+\))?!?:'
+      order: 4
+    - title: "📦 Other changes"
+      order: 999
