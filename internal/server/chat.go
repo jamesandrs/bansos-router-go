@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -333,33 +332,129 @@ func sseErrorMessage(v any) string {
 // ---- SSE frame reading / peek ----
 
 // readFrames splits an SSE stream into frames (blank-line separated).
+//
+// Zen may end a stream with `data: [DONE]` and NO trailing newline,
+// keeping the (chunked) connection open with no terminator, so a
+// line-oriented read blocks forever after the finish_reason frame.
+// Reads therefore happen on a goroutine: complete lines are handled
+// as before, and a buffered partial line that is exactly the [DONE]
+// sentinel is emitted once the stream goes idle briefly (200ms with
+// no new bytes), without waiting for a newline or EOF.
 func readFrames(r io.Reader, fn func(frame string) bool) error {
-	br := bufio.NewReader(r)
-	var frame strings.Builder
-	for {
-		line, err := br.ReadString('\n')
-		if line != "" {
-			trimmed := strings.TrimRight(line, "\r\n")
-			if trimmed == "" {
-				if frame.Len() > 0 {
-					if !fn(frame.String()) {
-						return nil
-					}
-					frame.Reset()
+	type chunk struct {
+		data []byte
+		err  error
+	}
+	ch := make(chan chunk, 16)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Read(buf)
+			var data []byte
+			if n > 0 {
+				data = append([]byte{}, buf[:n]...)
+			}
+			if n > 0 || err != nil {
+				select {
+				case ch <- chunk{data: data, err: err}:
+				case <-done:
+					return
 				}
-			} else {
-				frame.WriteString(trimmed)
-				frame.WriteString("\n")
+			}
+			if err != nil {
+				return
 			}
 		}
-		if err != nil {
+	}()
+
+	var frame strings.Builder
+	var buf string // bytes not yet terminated by '\n'
+
+	// emitLine folds one complete line into the current frame.
+	// Returns true when reading should stop.
+	emitLine := func(line string) bool {
+		trimmed := strings.TrimRight(line, "\r")
+		if trimmed == "" {
 			if frame.Len() > 0 {
-				fn(frame.String())
+				cont := fn(frame.String())
+				frame.Reset()
+				return !cont
 			}
-			if err == io.EOF {
-				return nil
+			return false
+		}
+		frame.WriteString(trimmed)
+		frame.WriteString("\n")
+		// [DONE] without trailing blank line, connection kept
+		// open: emit immediately.
+		if trimmed == "data: [DONE]" || trimmed == "data:[DONE]" {
+			fn(frame.String())
+			return true
+		}
+		return false
+	}
+	partialDone := func() bool {
+		t := strings.TrimRight(buf, "\r")
+		return t == "data: [DONE]" || t == "data:[DONE]"
+	}
+
+	var idle *time.Timer
+	var idleC <-chan time.Time
+	armIdle := func() {
+		if idle != nil {
+			idle.Stop()
+		}
+		idle, idleC = nil, nil
+		if partialDone() {
+			idle = time.NewTimer(200 * time.Millisecond)
+			idleC = idle.C
+		}
+	}
+	defer func() {
+		if idle != nil {
+			idle.Stop()
+		}
+	}()
+
+	for {
+		select {
+		case <-idleC:
+			// Unterminated [DONE] and stream idle: final frame.
+			frame.WriteString(strings.TrimRight(buf, "\r"))
+			frame.WriteString("\n")
+			fn(frame.String())
+			return nil
+		case c := <-ch:
+			if len(c.data) > 0 {
+				buf += string(c.data)
+				for {
+					i := strings.IndexByte(buf, '\n')
+					if i < 0 {
+						break
+					}
+					line := buf[:i]
+					buf = buf[i+1:]
+					if emitLine(line) {
+						return nil
+					}
+				}
+				armIdle()
 			}
-			return err
+			if c.err != nil {
+				if buf != "" {
+					frame.WriteString(strings.TrimRight(buf, "\r"))
+					frame.WriteString("\n")
+					buf = ""
+				}
+				if frame.Len() > 0 {
+					fn(frame.String())
+				}
+				if c.err == io.EOF {
+					return nil
+				}
+				return c.err
+			}
 		}
 	}
 }
