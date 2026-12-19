@@ -152,7 +152,7 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
     Number.isInteger(retry.maxTimeoutSeconds) && retry.maxTimeoutSeconds >= 0 && retry.maxTimeoutSeconds <= 300;
   const setRetry = (patch: Partial<typeof retry>) => setDraft({ ...draft, retry: { ...retry, ...patch } });
   const plugins = draft.plugins ?? {
-    rtk: { enabled: true, level: "full" as const },
+    rtk: { enabled: false, level: "full" as const },
     caveman: { enabled: false, level: "full" as const },
     ponytail: { enabled: false, level: "full" as const },
     adhd: { enabled: false, level: "full" as const },

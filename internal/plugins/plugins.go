@@ -53,7 +53,7 @@ func Normalize(raw json.RawMessage) Config {
 		Enabled any `json:"enabled"`
 	}
 	_ = json.Unmarshal(r["rtk"], &rtkRaw)
-	rtk.Enabled = rtkRaw.Enabled != false
+	rtk.Enabled = rtkRaw.Enabled == true
 	return Config{
 		RTK: rtk, Caveman: style("caveman"), Ponytail: style("ponytail"),
 		ADHD: style("adhd"), Serena: style("serena"), Antislop: style("antislop"),
