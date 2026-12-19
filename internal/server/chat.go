@@ -818,6 +818,9 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 					return []byte(v.String())
 				}
 			}
+			if currentUp.ID() == "zen" {
+				return orderedMarshal(b)
+			}
 			data, _ := json.Marshal(b)
 			return data
 		}

@@ -1118,7 +1118,7 @@ func (u *zenUpstream) FetchCatalog(ctx context.Context) ([]ModelDef, bool) {
 
 // UA of the real opencode CLI: opencode/<channel>/<version>/<name>.
 const (
-	openCodeUAFallback = "latest/2.6.3/cli"
+	openCodeUAFallback = "latest/2.1.3/cli"
 	openCodeUAEnv      = "BANSOS_OPENCODE_UA"
 	base62             = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 )
