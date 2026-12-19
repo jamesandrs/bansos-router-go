@@ -1393,10 +1393,6 @@ func opencodeHeaders(caller http.Header, withRequestHeader bool) map[string]stri
 	if _, ok := headers["x-session-affinity"]; !ok {
 		headers["x-session-affinity"] = session
 	}
-	// anomaly/opencode model-request.ts also sends X-Session-Id = affinity
-	if _, ok := headers["x-session-id"]; !ok {
-		headers["x-session-id"] = session
-	}
 	if _, ok := headers["b3"]; !ok {
 		headers["b3"] = traceID + "-" + spanID + "-1-" + parentSpanID
 	}

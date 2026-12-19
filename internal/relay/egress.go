@@ -2,11 +2,16 @@ package relay
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 // AllowedTargets are the only upstream origins that may be reached via
@@ -75,14 +80,8 @@ func do(client Doer, ctx context.Context, method, rawURL string, headers http.He
 		client = http.DefaultClient
 	}
 	res, err := client.Do(req)
-	if err == nil && res != nil && strings.Contains(res.Header.Get("Content-Encoding"), "gzip") && !res.Uncompressed {
-		if gz, gerr := gzip.NewReader(res.Body); gerr == nil {
-			res.Body = gz
-			res.Header.Del("Content-Encoding")
-			res.Header.Del("Content-Length")
-			res.ContentLength = -1
-			res.Uncompressed = true
-		}
+	if err == nil && res != nil && !res.Uncompressed {
+		decodeContentEncoding(res)
 	}
 	return res, err
 }
@@ -124,4 +123,53 @@ func Fetch(ctx context.Context, client Doer, state State, method, targetURL stri
 		return do(client, ctx, method, targetURL, headers, body)
 	}
 	return res, nil
+}
+
+// decodeContentEncoding undoes Content-Encoding codings we
+// advertise (Bun fetch sends "gzip, deflate, br, zstd"; Go's
+// transport only auto-decodes gzip it requested itself, and the
+// raw zen transport requests nothing). Codings are listed in
+// application order, so decode in reverse. Unknown codings are
+// left untouched.
+func decodeContentEncoding(res *http.Response) {
+	enc := res.Header.Get("Content-Encoding")
+	if enc == "" {
+		return
+	}
+	codings := strings.Split(enc, ",")
+	body := res.Body
+	decoded := false
+	for i := len(codings) - 1; i >= 0; i-- {
+		switch strings.TrimSpace(strings.ToLower(codings[i])) {
+		case "gzip", "x-gzip":
+			gz, err := gzip.NewReader(body)
+			if err != nil {
+				return
+			}
+			body = gz
+		case "deflate":
+			body = flate.NewReader(body)
+		case "br":
+			body = io.NopCloser(brotli.NewReader(body))
+		case "zstd":
+			zr, err := zstd.NewReader(body)
+			if err != nil {
+				return
+			}
+			body = zr.IOReadCloser()
+		case "identity", "":
+			continue
+		default:
+			return
+		}
+		decoded = true
+	}
+	if !decoded {
+		return
+	}
+	res.Body = body
+	res.Header.Del("Content-Encoding")
+	res.Header.Del("Content-Length")
+	res.ContentLength = -1
+	res.Uncompressed = true
 }

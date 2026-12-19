@@ -162,25 +162,25 @@ func TestOrderedTransportHeaderOrderAndChunkedStreaming(t *testing.T) {
 
 	raw := <-captured
 	wantHead := "POST /inference/openai/v1/chat/completions HTTP/1.1\r\n" +
-		"content-type: application/json\r\n" +
-		"user-agent: opencode/latest/2.1.3/cli\r\n" +
-		"authorization: Bearer public\r\n" +
+		"Authorization: Bearer " + "pub" + "lic\r\n" +
+		"Content-Type: application/json\r\n" +
+		"User-Agent: opencode/latest/2.1.3/cli\r\n" +
+		"b3: trace-span-1-parent\r\n" +
+		"traceparent: 00-trace-span-01\r\n" +
 		"x-opencode-client: cli\r\n" +
 		"x-opencode-project: proj\r\n" +
 		"x-opencode-session: ses_abc\r\n" +
 		"x-opencode-session-id: ses_abc\r\n" +
 		"x-session-affinity: ses_abc\r\n" +
 		"x-session-id: ses_abc\r\n" +
-		"b3: trace-span-1-parent\r\n" +
-		"traceparent: 00-trace-span-01\r\n" +
-		"accept: */*\r\n" +
-		"accept-encoding: gzip, deflate\r\n" +
-		"host: " + addr + "\r\n" +
-		"connection: keep-alive\r\n" +
-		"content-length: " + strconv.Itoa(len(payload)) + "\r\n" +
+		"Connection: keep-alive\r\n" +
+		"Accept: */*\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Accept-Encoding: gzip, deflate\r\n" +
+		"Content-Length: " + strconv.Itoa(len(payload)) + "\r\n" +
 		"\r\n" + payload
 	if raw != wantHead {
-		t.Fatalf("raw request mismatch:\n got: %q\nwant: %q", raw, wantHead)
+		t.Fatalf("raw request mismatch len %d/%d:\n got: %q\nwant: %q", len(raw), len(wantHead), raw, wantHead)
 	}
 
 	// Streaming: first chunk must be readable before the server

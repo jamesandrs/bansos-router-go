@@ -2,8 +2,12 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
 	"sort"
+
+	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 )
 
 // orderedMarshal encodes JSON with JS insertion-order-like key order
@@ -52,8 +56,11 @@ func writeOrdered(buf *bytes.Buffer, v any) {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			kb, _ := json.Marshal(k)
-			buf.Write(kb)
+			var kb bytes.Buffer
+			kenc := json.NewEncoder(&kb)
+			kenc.SetEscapeHTML(false)
+			_ = kenc.Encode(k)
+			buf.Write(bytes.TrimRight(kb.Bytes(), "\n"))
 			buf.WriteByte(':')
 			writeOrdered(buf, t[k])
 		}
@@ -68,7 +75,94 @@ func writeOrdered(buf *bytes.Buffer, v any) {
 		}
 		buf.WriteByte(']')
 	default:
-		b, _ := json.Marshal(v)
-		buf.Write(b)
+		var tmp bytes.Buffer
+		enc := json.NewEncoder(&tmp)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(v)
+		buf.Write(bytes.TrimRight(tmp.Bytes(), "\n"))
 	}
+}
+
+// ---- caller top-level key order (TS preserves insertion order) ----
+
+type bodyKeyOrderCtx struct{}
+
+// withBodyKeyOrder records sanitized body's top-level key order on
+// the request so forward() can emit zen bodies in caller order.
+// stream_options is appended by handlers after sanitize (TS does
+// the same), so it goes last when stream is on and it was absent.
+func withBodyKeyOrder(r *http.Request, sanitized jsonv.Value, stream bool) {
+	order := []string{}
+	seen := map[string]bool{}
+	for _, m := range sanitized.Members() {
+		if !seen[m.Key] {
+			seen[m.Key] = true
+			order = append(order, m.Key)
+		}
+	}
+	if stream && !seen["stream_options"] {
+		order = append(order, "stream_options")
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), bodyKeyOrderCtx{}, order))
+}
+
+func bodyKeyOrder(r *http.Request) []string {
+	order, _ := r.Context().Value(bodyKeyOrderCtx{}).([]string)
+	return order
+}
+
+// appendedKeyOrder is the order zen transforms append absent keys:
+// chat sets stream then tools; responses sets max_output_tokens,
+// store, stream, tools. Combined sequence covers both (a key
+// already in caller order keeps its caller position).
+var appendedKeyOrder = []string{
+	"max_output_tokens", "store", "stream", "tools", "stream_options",
+}
+
+// orderedMarshalWithOrder emits top-level keys in caller order,
+// then transform-appended keys in append order, then any remaining
+// keys alphabetically. Nested objects use writeOrdered priorities.
+func orderedMarshalWithOrder(b map[string]any, order []string) []byte {
+	if len(order) == 0 {
+		return orderedMarshal(b)
+	}
+	keys := []string{}
+	seen := map[string]bool{}
+	for _, k := range order {
+		if _, ok := b[k]; ok && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	for _, k := range appendedKeyOrder {
+		if _, ok := b[k]; ok && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	rest := []string{}
+	for k := range b {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	keys = append(keys, rest...)
+
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		var kb bytes.Buffer
+		kenc := json.NewEncoder(&kb)
+		kenc.SetEscapeHTML(false)
+		_ = kenc.Encode(k)
+		buf.Write(bytes.TrimRight(kb.Bytes(), "\n"))
+		buf.WriteByte(':')
+		writeOrdered(&buf, b[k])
+	}
+	buf.WriteByte('}')
+	return buf.Bytes()
 }

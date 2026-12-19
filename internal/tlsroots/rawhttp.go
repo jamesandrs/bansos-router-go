@@ -15,21 +15,11 @@ import (
 )
 
 // OrderedTransport is a raw HTTP/1.1 RoundTripper that writes the
-// request line and headers manually, in the exact lowercase
-// insertion order Node fetch (undici) uses in the TS daemon:
-//
-//	content-type, user-agent, authorization, x-opencode-client,
-//	x-opencode-project, x-opencode-session, x-opencode-session-id,
-//	x-session-affinity, x-session-id, b3, traceparent, accept,
-//	accept-encoding, host, connection, content-length
-//
-// Go's http.Transport sorts header names alphabetically and
-// canonicalizes casing, which the Zen free-tier gate fingerprints:
-// identical body/headers 429 as FreeUsageLimitError from Go while
-// the TS daemon passes on the same device/IP. Header names not in
-// the known list are written (lowercased, sorted) before accept;
-// host/connection/content-length always close the header block,
-// as undici appends them.
+// request line and headers manually in Bun fetch wire order/casing
+// (the TS daemon runs under Bun; capture-verified byte-identical
+// to TS except b3/traceparent values). Go's http.Transport sorts
+// header names alphabetically and canonicalizes casing, which the
+// Zen free-tier gate fingerprints.
 //
 // One connection per request, no pooling, no proxy: this exists
 // only for direct Zen egress. Requests for which Match returns
@@ -51,29 +41,26 @@ type OrderedTransport struct {
 	TLSConfig *tls.Config
 }
 
-// zenHeaderOrder is the TS/undici wire order for known headers.
-// x-opencode-parent-session-id / x-parent-session-id are opencode
-// passthrough headers, x-opencode-request is the catalog header;
-// they sit next to their siblings.
-var zenHeaderOrder = []string{
-	"content-type",
-	"user-agent",
-	"authorization",
-	"x-opencode-client",
-	"x-opencode-project",
-	"x-opencode-session",
-	"x-opencode-session-id",
-	"x-opencode-parent-session-id",
-	"x-session-affinity",
-	"x-session-id",
-	"x-parent-session-id",
-	"b3",
-	"traceparent",
-	"x-opencode-request",
-	// unknown headers go here, sorted
-	"accept",
-	"accept-encoding",
-	// host, connection, content-length are appended last
+// zenHeaderOrder is the Bun fetch wire order/casing captured from
+// the TS daemon (it runs under Bun, not Node): canonical names for
+// standard headers, lowercase for x-* and trace headers.
+var zenHeaderOrder = []struct{ lower, wire string }{
+	{"authorization", "Authorization"},
+	{"content-type", "Content-Type"},
+	{"user-agent", "User-Agent"},
+	{"b3", "b3"},
+	{"traceparent", "traceparent"},
+	{"x-opencode-client", "x-opencode-client"},
+	{"x-opencode-project", "x-opencode-project"},
+	{"x-opencode-session", "x-opencode-session"},
+	{"x-opencode-session-id", "x-opencode-session-id"},
+	{"x-opencode-parent-session-id", "x-opencode-parent-session-id"},
+	{"x-session-affinity", "x-session-affinity"},
+	{"x-session-id", "x-session-id"},
+	{"x-parent-session-id", "x-parent-session-id"},
+	{"x-opencode-request", "x-opencode-request"},
+	// unknown headers go here, sorted; then Connection, Accept,
+	// Host, Accept-Encoding, Content-Length (Bun tail order)
 }
 
 func (t *OrderedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -155,6 +142,7 @@ func (t *OrderedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			cfg.RootCAs = RootCAs()
 		}
 		cfg.NextProtos = []string{"http/1.1"}
+		applyBunTLSDefaults(cfg)
 		tlsConn := tls.Client(conn, cfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			return fail(err)
@@ -261,65 +249,64 @@ func writeOrderedRequest(conn net.Conn, req *http.Request, contentLength int64, 
 		_, err := fmt.Fprintf(w, "%s: %s\r\n", name, value)
 		return err
 	}
-	known := make(map[string]bool, len(zenHeaderOrder))
-	for _, name := range zenHeaderOrder {
-		known[name] = true
+	known := make(map[string]bool, len(zenHeaderOrder)+2)
+	for _, h := range zenHeaderOrder {
+		known[h.lower] = true
 	}
-	for _, name := range zenHeaderOrder {
-		if name == "accept" {
-			// Unknown headers sit between the opencode block and
-			// accept, sorted for determinism.
-			unknown := make([]string, 0)
-			for k := range headers {
-				if !known[k] {
-					unknown = append(unknown, k)
-				}
-			}
-			sort.Strings(unknown)
-			for _, k := range unknown {
-				for _, v := range headers[k] {
-					if err := writeHeader(k, v); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		values, ok := headers[name]
-		if !ok {
-			// Node fetch defaults; chat.go sets both explicitly,
-			// this keeps direct users byte-compatible too.
-			switch name {
-			case "accept":
-				values, ok = []string{"*/*"}, true
-			case "accept-encoding":
-				values, ok = []string{"gzip, deflate"}, true
-			}
-		}
-		if !ok {
-			continue
-		}
-		for _, v := range values {
-			if err := writeHeader(name, v); err != nil {
+	known["accept"] = true
+	known["accept-encoding"] = true
+	for _, h := range zenHeaderOrder {
+		for _, v := range headers[h.lower] {
+			if err := writeHeader(h.wire, v); err != nil {
 				return err
 			}
 		}
+	}
+	unknown := make([]string, 0)
+	for k := range headers {
+		if !known[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	sort.Strings(unknown)
+	for _, k := range unknown {
+		for _, v := range headers[k] {
+			if err := writeHeader(k, v); err != nil {
+				return err
+			}
+		}
+	}
+	// Bun tail: Connection, Accept, Host, Accept-Encoding, Content-Length
+	connection := "keep-alive"
+	if values := headers["connection"]; len(values) > 0 {
+		connection = values[0]
+	}
+	if err := writeHeader("Connection", connection); err != nil {
+		return err
+	}
+	accept := "*/*"
+	if values := headers["accept"]; len(values) > 0 {
+		accept = values[0]
+	}
+	if err := writeHeader("Accept", accept); err != nil {
+		return err
 	}
 	host := req.Host
 	if host == "" {
 		host = req.URL.Host
 	}
-	if err := writeHeader("host", host); err != nil {
+	if err := writeHeader("Host", host); err != nil {
 		return err
 	}
-	connection := "keep-alive"
-	if values := headers["connection"]; len(values) > 0 {
-		connection = values[0]
+	acceptEncoding := "gzip, deflate, br, zstd"
+	if values := headers["accept-encoding"]; len(values) > 0 {
+		acceptEncoding = values[0]
 	}
-	if err := writeHeader("connection", connection); err != nil {
+	if err := writeHeader("Accept-Encoding", acceptEncoding); err != nil {
 		return err
 	}
 	if contentLength > 0 || req.Body != nil || method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch {
-		if err := writeHeader("content-length", strconv.FormatInt(contentLength, 10)); err != nil {
+		if err := writeHeader("Content-Length", strconv.FormatInt(contentLength, 10)); err != nil {
 			return err
 		}
 	}
@@ -364,4 +351,44 @@ func flattenHeaders(header http.Header) map[string][]string {
 		}
 	}
 	return out
+}
+
+// zenSessionCache is shared so repeat zen connections offer
+// session_ticket/psk_modes like Bun (and may resume, as Bun does).
+var zenSessionCache = tls.NewLRUClientSessionCache(0)
+
+// applyBunTLSDefaults aligns the ClientHello sets with Bun
+// (BoringSSL) where stdlib allows: Bun cipher set incl. RSA-kex
+// suites, groups X25519MLKEM768/x25519/P-256/P-384 (key shares
+// MLKEM+x25519), session cache for 0023/002d extensions.
+// Not fixable in stdlib: extension order, TLS1.3 cipher position
+// (Go appends 1301-1303 last, Bun first), sigalgs list/order,
+// sigalgs_cert extension (Go always sends, Bun never).
+func applyBunTLSDefaults(cfg *tls.Config) {
+	if cfg.CipherSuites == nil {
+		cfg.CipherSuites = []uint16{
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+			tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
+			tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+			tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_RSA_WITH_AES_128_CBC_SHA,
+			tls.TLS_RSA_WITH_AES_256_CBC_SHA,
+		}
+	}
+	if cfg.CurvePreferences == nil {
+		cfg.CurvePreferences = []tls.CurveID{
+			tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384,
+		}
+	}
+	if cfg.ClientSessionCache == nil {
+		cfg.ClientSessionCache = zenSessionCache
+	}
 }

@@ -806,14 +806,14 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 			headers.Set(k, v)
 		}
 		if currentUp.ID() == "zen" {
-			// Node fetch sends lowercase header names + accept headers;
+			// Bun fetch accept headers (raw transport reorders/cases);
 			// Go canonicalizes (X-Opencode-Session) and sends neither.
 			lower := http.Header{}
 			for k, vs := range headers {
 				lower[strings.ToLower(k)] = vs
 			}
 			lower["accept"] = []string{"*/*"}
-			lower["accept-encoding"] = []string{"gzip, deflate"}
+			lower["accept-encoding"] = []string{"gzip, deflate, br, zstd"}
 			headers = lower
 		}
 		responsesWire := current.WireAPI == "responses" && currentUp.ResponsesURL() != ""
@@ -833,12 +833,17 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		}
 		encode := func(b map[string]any) []byte {
 			if responsesWire {
-				if v, err := protocols.ChatToResponsesBody(toJSONV(b), current.ID); err == nil {
-					return []byte(v.String())
+				// feed caller-ordered bytes so jsonv preserves order
+				// into ChatToResponsesBody's construction
+				ordered := orderedMarshalWithOrder(b, bodyKeyOrder(r))
+				if parsed, perr := jsonv.Parse(ordered); perr == nil {
+					if v, err := protocols.ChatToResponsesBody(parsed, current.ID); err == nil {
+						return []byte(v.String())
+					}
 				}
 			}
 			if currentUp.ID() == "zen" {
-				return orderedMarshal(b)
+				return orderedMarshalWithOrder(b, bodyKeyOrder(r))
 			}
 			data, _ := json.Marshal(b)
 			return data
@@ -1431,6 +1436,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if stream {
 		sanitized["stream_options"] = map[string]any{"include_usage": true}
 	}
+	withBodyKeyOrder(r, sanitizedV, stream)
 	flight := s.startFlight(client, model, s.sourceOf(model))
 	defer s.endFlight(flight)
 
@@ -1629,6 +1635,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if stream {
 		sanitized["stream_options"] = map[string]any{"include_usage": true}
 	}
+	withBodyKeyOrder(r, sanitizedV, stream)
 	flight := s.startFlight(client, model, s.sourceOf(model))
 	defer s.endFlight(flight)
 
