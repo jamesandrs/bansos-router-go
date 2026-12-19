@@ -1,5 +1,10 @@
 # bansos-router-go
 
+[![CI](https://github.com/jamesandrs/bansos-router-go/actions/workflows/ci.yml/badge.svg)](https://github.com/jamesandrs/bansos-router-go/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jamesandrs/bansos-router-go)](https://github.com/jamesandrs/bansos-router-go/releases)
+[![Go](https://img.shields.io/github/go-mod/go-version/jamesandrs/bansos-router-go)](go.mod)
+[![License](https://img.shields.io/github/license/jamesandrs/bansos-router-go)](LICENSE)
+
 Free, keyless coding models behind one local OpenAI/Anthropic-compatible
 endpoint — a Go port of [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) (via the jamesandrs fork improvements),
 shipping as a single static binary: **`bansos-go`**. No Node runtime needed,

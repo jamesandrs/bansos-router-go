@@ -1,0 +1,19 @@
+# Changelog
+
+## v0.1.0 — 2026-12-19
+
+First release. Go port of bansos-router (original:
+ihsan-ramadhan/bansos-router, via jamesandrs fork improvements),
+binary `bansos-go`, single static binary, no Node/Bun runtime.
+
+- Providers: OpenCode Zen (native Bun wire parity, no Bun needed),
+  Kilo, LLM7, OVHcloud, local OpenAI-compatible endpoints.
+- Retry/fallback settings, 9router-style model combos with
+  cross-provider picker, six independently toggled/levelled
+  token-saver plugins (off by default).
+- Dashboard embedded via go:embed (Preact, built with Bun).
+- Termux/Android arm64: CA bundle loading, DNS-over-HTTPS fallback,
+  .deb/.pkg.tar.xz + flat apt/pacman repo as release assets.
+- omp marketplace plugin with max thinking effort.
+- Perf: /v1/models response cache, FreeOSMemory after catalog
+  refresh (idle RSS 27MB vs original 53MB locally).
