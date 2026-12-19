@@ -51,3 +51,41 @@ same omp plugin. Differences:
   `docs/go-anything/` port evidence (record/diff/fuzz/gate per unit).
 - **Known limits**: 9router sqlite write unsupported, relay deploy
   stub kept for TS parity, raw Zen transport ignores HTTPS_PROXY.
+
+## Provider model test (2026-12-19, sandbox egress)
+
+One non-streaming `pong` request per provider through bansos-go
+v0.1.0, no-failover, fresh config. Catalog: 48 models
+(zen 10, kilo 15, llm7 5, ovh 18).
+
+| Provider | Model | Result | Latency |
+|---|---|---|---|
+| Kilo | `kilo-auto/free` | 200 `pong` | 1.34s |
+| Zen | `big-pickle` | 502 (sandbox egress blocked/limited) | 0.05s |
+| LLM7 | `fast` | 429 free token allowance (shared IP) | 0.27s |
+| OVH | `ovh/gpt-oss-20b` | 429 API rate limit (shared IP) | 0.14s |
+
+Sandbox egress is shared/datacenter, so zen/llm7/ovh limits here say
+nothing about a residential/mobile IP — on-device Termux tests the
+same day completed multiple Zen chats (deepseek-v4.1-flash-free,
+1–9s, tokens recorded). Re-run on your own network for provider
+latency; daemon overhead is the table above.
+
+## Install & run: Go vs TS fork
+
+TS fork (original docs): `npm i -g bansos-router` (Node >= 22.5),
+`bansos start --bg`, `bansos setup <harness>`. Zen free gate checks
+the client shape — the TS daemon passes when run under **Bun**
+(Bun TLS/header fingerprint); under plain Node it can be
+rate-limited where Bun is not, so Bun is effectively required for
+Zen on the TS version.
+
+Go version: no Node/Bun/npm at runtime — Zen wire parity (Bun
+headers + uTLS ClientHello) is built into the binary.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh
+bansos-go start --bg
+bansos-go setup omp   # or: omp plugin marketplace add jamesandrs/bansos-router-go
+                      #     omp plugin install pi-bansos-router@bansos
+```
