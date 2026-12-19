@@ -763,9 +763,17 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		if err := currentUp.Pace(ctx, current); err != nil {
 			return nil, err
 		}
+		// Direct Zen goes over the raw ordered transport (Node
+		// header order/casing); its Match delegates the relay URL
+		// to the stock transport, so relay egress is unchanged and
+		// only the direct/fallback opencode.ai request is raw.
+		client := s.client
+		if currentUp.ID() == "zen" && s.zenClient != nil {
+			client = s.zenClient
+		}
 		// relay egress (TS relayFetch): strict security and upstreams
 		// with relayAllowed=false (local, ovh) always go direct
-		return relay.Fetch(ctx, s.client,
+		return relay.Fetch(ctx, client,
 			relay.State{Enabled: relayState.Enabled, URL: relayState.URL},
 			"POST", outURL, headers, payload,
 			cfg.Security.RelayAllowed() && currentUp.RelayAllowed())

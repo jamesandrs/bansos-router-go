@@ -31,6 +31,7 @@ import (
 	"github.com/jamesandrs/bansos-router-go/internal/logger"
 	"github.com/jamesandrs/bansos-router-go/internal/ratelimit"
 	"github.com/jamesandrs/bansos-router-go/internal/security"
+	"github.com/jamesandrs/bansos-router-go/internal/tlsroots"
 	"github.com/jamesandrs/bansos-router-go/internal/update"
 	"github.com/jamesandrs/bansos-router-go/internal/upstreams"
 )
@@ -83,9 +84,15 @@ type Server struct {
 	configFile string
 	log        *logger.Logger
 	client     *http.Client
-	version    string
-	unsafe     bool
-	startedAt  time.Time
+	// zenClient sends direct Zen requests over the raw ordered
+	// HTTP/1.1 transport (Node header order/casing); nil when a
+	// client was injected via Options, so tests keep full control.
+	// Its transport delegates non-opencode.ai hosts (relay egress)
+	// to http.DefaultTransport unchanged.
+	zenClient *http.Client
+	version   string
+	unsafe    bool
+	startedAt time.Time
 
 	ups      []upstreams.Upstream
 	injected bool // upstreams came from Options, don't rebuild on save
@@ -117,12 +124,19 @@ func New(opts Options) *Server {
 		file = config.ConfigFile()
 	}
 	client := opts.Client
+	var zenClient *http.Client
 	if client == nil {
 		client = http.DefaultClient
+		zenClient = &http.Client{Transport: &tlsroots.OrderedTransport{
+			Match: func(req *http.Request) bool {
+				return req.URL != nil && strings.EqualFold(req.URL.Hostname(), "opencode.ai")
+			},
+		}}
 	}
 	s := &Server{
 		cfg: cfg, configFile: file, log: opts.Logger, client: client,
-		version: opts.Version, unsafe: opts.UnsafeAllowNonLoopback,
+		zenClient: zenClient,
+		version:   opts.Version, unsafe: opts.UnsafeAllowNonLoopback,
 		startedAt: time.Now(),
 	}
 	s.requestedPort = opts.RequestedPort
