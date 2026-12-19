@@ -84,10 +84,14 @@ func Install() {
 		rootPool = pool
 	}
 	clone.DialContext = DialContext
+	// Node fetch (TS daemon) speaks HTTP/1.1; Go's HTTP/2 fingerprint
+	// trips the Zen free-tier gate into FreeUsageLimitError 429s.
+	clone.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	if clone.TLSClientConfig == nil {
+		clone.TLSClientConfig = &tls.Config{}
+	}
+	clone.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	if loaded {
-		if clone.TLSClientConfig == nil {
-			clone.TLSClientConfig = &tls.Config{}
-		}
 		clone.TLSClientConfig.RootCAs = pool
 	}
 	http.DefaultTransport = clone
