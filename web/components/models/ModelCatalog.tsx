@@ -246,7 +246,7 @@ export function ModelCatalog({
           <div className="space-y-0.5">
             <div className="font-medium text-blue-300">OpenCode Zen Requirement</div>
             <div>
-              Zen free-tier models verify Cloudflare JA4 TLS fingerprints and session affinity. Make sure OpenCode CLI (or Bun runtime) is installed. The router auto-starts OpenCode service in background if installed, and automatically fails over to Kilo/LLM7/OVH when Zen is unreachable.
+              Zen free-tier models verify client shape and TLS fingerprint — bansos-go matches the OpenCode/Bun wire format natively, no Bun or OpenCode CLI needed. Automatically fails over to Kilo/LLM7/OVH when Zen is rate-limited.
             </div>
           </div>
         </div>
