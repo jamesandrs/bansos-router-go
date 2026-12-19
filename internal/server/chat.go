@@ -872,6 +872,9 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 
 		upRes, err := send(outURL, headers, outbound)
 		if err != nil {
+			s.logWarn("upstream send failed", map[string]any{
+				"model": current.ID, "upstream": currentUp.ID(), "url": outURL,
+				"durationMs": time.Since(started).Milliseconds(), "error": err.Error()})
 			transient = &forwardError{status: 502, message: "upstream request failed: " + err.Error()}
 			next, ok := s.selectFailover(current, currentUp, tried, cfg, failoverAllowed, 502, started, err.Error(), comboQueue)
 			if !ok {
