@@ -878,7 +878,8 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 				// free-tier gate: rotate session identity, resend shaped
 				upstreams.RotateZenIdentity()
 				for k, v := range upstreams.FreshZenHeaders() {
-					headers.Set(k, v)
+					headers.Del(k)
+					headers[strings.ToLower(k)] = []string{v}
 				}
 				shaped := currentUp.RetryShape(transformed, current)
 				if shaped == nil {
