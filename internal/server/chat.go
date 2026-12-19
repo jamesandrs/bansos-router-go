@@ -1359,7 +1359,9 @@ func (s *Server) streamChatOut(w http.ResponseWriter, r *http.Request,
 		}
 		if decided {
 			emit(frame)
-			return true
+			// [DONE] ends the turn even if upstream keeps the
+			// connection open (zen keep-alive): stop reading.
+			return !sawDone
 		}
 		// gate: hold frames until content/tool calls prove the turn alive
 		probe := &chatFoldState{envelope: map[string]any{}}
