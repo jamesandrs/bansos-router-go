@@ -10,3 +10,4 @@ internal/server/ui-dist/*.png
 internal/server/ui-dist/*.ico
 internal/server/ui-dist/fonts/
 internal/server/ui-dist/harnesses/*.png
+/site/

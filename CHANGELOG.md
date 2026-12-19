@@ -9,6 +9,11 @@
   (Added/Fixed/Changed/Documentation/Maintenance), validated manual
   release dispatch, and idempotent re-runs. CI failures never open
   issues.
+- Installer hosted on GitHub Pages
+  (https://jamesandrs.github.io/bansos-router-go/install.sh, landing
+  page + install.sh only, deployed by pages.yml). The Termux package
+  repository stays on GitHub Releases (`releases/latest/download`).
+  Installer uses `apt`, not `pkg`.
 
 ## v0.1.0 — 2026-12-19
 

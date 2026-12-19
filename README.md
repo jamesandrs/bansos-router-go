@@ -69,8 +69,9 @@ before the port:
 ## Install
 
 ```sh
-# desktop + Termux (auto-detects; Termux registers the flat apt/pacman repo)
-curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh
+# desktop + Termux (auto-detects; Termux registers the flat apt/pacman
+# repo from GitHub Releases; installer hosted on GitHub Pages)
+curl -fsSL https://jamesandrs.github.io/bansos-router-go/install.sh | sh
 
 # omp plugin (oh-my-pi)
 omp plugin marketplace add jamesandrs/bansos-router-go

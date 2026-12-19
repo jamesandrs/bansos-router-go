@@ -88,7 +88,7 @@ Go version: no Node/Bun/npm at runtime — Zen wire parity (Bun
 headers + uTLS ClientHello) is built into the binary.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh
+curl -fsSL https://jamesandrs.github.io/bansos-router-go/install.sh | sh
 bansos-go start --bg
 bansos-go setup omp   # or: omp plugin marketplace add jamesandrs/bansos-router-go
                       #     omp plugin install pi-bansos-router@bansos

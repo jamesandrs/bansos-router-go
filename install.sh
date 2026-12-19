@@ -1,7 +1,7 @@
 #!/bin/sh
 # install.sh — install bansos-go (bansos-router-go).
 #
-#   curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh
+#   curl -fsSL https://jamesandrs.github.io/bansos-router-go/install.sh | sh
 #
 # Desktop (linux/darwin, amd64/arm64): downloads the release tarball,
 # verifies SHA-256 against checksums.txt, installs to ~/.local/bin
@@ -9,10 +9,11 @@
 #
 # Termux (Android arm64): registers exactly one flat repository served
 # as GitHub Release assets via releases/latest/download (omp-termux
-# pattern, no gh-pages), so upgrades are `pkg upgrade bansos-go` or
-# `pacman -Syu bansos-go`. Auto-detects termux-pacman vs apt/pkg.
+# pattern; GitHub Pages hosts only this installer), so upgrades are
+# `apt upgrade bansos-go` or `pacman -Syu bansos-go`. Auto-detects
+# termux-pacman vs apt.
 #
-#   --apt      Termux: force apt/pkg repository mode
+#   --apt      Termux: force apt repository mode
 #   --pacman   Termux: force termux-pacman repository mode
 #   --direct   download + checksum-verify the binary tarball directly
 #              (desktop default; on Termux installs to $PREFIX/bin)
@@ -46,7 +47,7 @@ have_pacman() {
 }
 
 install_apt() {
-  command -v pkg >/dev/null 2>&1 || die "pkg not found — is this Termux?"
+  command -v apt >/dev/null 2>&1 || die "apt not found — is this Termux?"
   sources_dir="$PREFIX/etc/apt/sources.list.d"
   mkdir -p "$sources_dir"
   # trusted=yes: unsigned repo; integrity from HTTPS + per-package
@@ -54,13 +55,13 @@ install_apt() {
   printf 'deb [trusted=yes arch=aarch64] %s/ ./\n' "$SITE" \
     > "$sources_dir/bansos-router-go.list"
   printf '==> apt source: %s\n' "$sources_dir/bansos-router-go.list"
-  pkg update
+  apt update
   if [ -n "${BANSOS_GO_VERSION:-}" ]; then
-    pkg install -y "bansos-go=$BANSOS_GO_VERSION"
+    apt install -y "bansos-go=$BANSOS_GO_VERSION"
   else
-    pkg install -y bansos-go
+    apt install -y bansos-go
   fi
-  printf 'Upgrade later with: pkg upgrade bansos-go\n'
+  printf 'Upgrade later with: apt upgrade bansos-go\n'
 }
 
 install_pacman() {
