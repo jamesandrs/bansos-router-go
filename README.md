@@ -5,16 +5,11 @@ endpoint — a Go port of [bansos-router](https://github.com/jamesandrs/bansos-r
 shipping as a single static binary: **`bansos-go`**. No Node runtime needed,
 including on Termux (Android arm64).
 
-> **Status: daemon core + dashboard + distribution landed; first
-> release pending.** All bridgeable modules were ported with
-> go-anything (record/diff/fuzz/gate against the TS original — see
-> [docs/go-anything/](docs/go-anything/)); the daemon, CLI, embedded
-> dashboard, installer, Termux repo scripts, omp marketplace and
-> GoReleaser config are in tree. Remaining: Jayden commits the
-> workflow drafts ([docs/workflows-draft/](docs/workflows-draft/)),
-> cuts the first tag, and device-tests on Termux. Until then the TS
-> release ([jamesandrs/bansos-router](https://github.com/jamesandrs/bansos-router))
-> remains the safe install.
+> **Status: v0.1.0 released, device-tested on Termux.** All bridgeable
+> modules were ported with go-anything (record/diff/fuzz/gate against
+> the TS original — see [docs/go-anything/](docs/go-anything/)).
+> Releases ship GoReleaser archives + checksums and Termux
+> .deb/.pkg.tar.xz with flat apt/pacman repo indices as release assets.
 
 ## What it does
 
@@ -52,7 +47,7 @@ before the port:
   per-request opt-out via `x-bansos-plugins: off`.
 - **omp-first integration** — [oh-my-pi](https://github.com/can1357/oh-my-pi)
   plugin installed from the in-repo marketplace
-  (`omp plugin marketplace add jamesandrs/bansos-router`, then
+  (`omp plugin marketplace add jamesandrs/bansos-router-go`, then
   `omp plugin install pi-bansos-router@bansos`), full thinking-effort ladder
   up to `max`, and a model catalog that never shrinks to the partial
   startup seed list.
@@ -90,6 +85,18 @@ Config lives in `~/.bansos/config.json`, format-compatible with the TS
 version. Autostart is supported on Linux (systemd user unit), macOS
 (launchd), and Windows (startup folder); **Android/Termux has no autostart**
 — start `bansos-go` manually in your Termux session.
+
+## Benchmarks & differences vs the TS fork
+
+Measured locally (Go vs TS/Bun, fresh config, loopback): cold start
+33ms vs 81ms, `--version` 21.6ms vs 50ms, 12.5MB single binary vs
+dist + ~103MB Bun runtime; TS currently wins idle RSS (40–42MB vs
+79–82MB) and `/v1/models` latency. Full table, method, and the
+differences list (runtime, distribution, Termux CA/DoH, Zen wire
+parity, plugins off by default, known limits):
+[docs/benchmarks.md](docs/benchmarks.md). Rate-limit analyses:
+[docs/zen-rate-limiting.md](docs/zen-rate-limiting.md),
+[docs/kilo-rate-limiting.md](docs/kilo-rate-limiting.md).
 
 ## Development
 
