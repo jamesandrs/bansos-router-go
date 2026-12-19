@@ -11,7 +11,9 @@ export default defineConfig({
   plugins: [preact(), tailwindcss()],
   // inject package.json version so the UI badge never goes stale
   define: {
-    __APP_VERSION__: JSON.stringify(process.env.BANSOS_VERSION || pkg.version),
+    __APP_VERSION__: JSON.stringify(
+      (process.env.BANSOS_VERSION || pkg.version).replace(/^v/, ""),
+    ),
   },
   root: __dirname,
   publicDir: path.resolve(__dirname, "public"),
