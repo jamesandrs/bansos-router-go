@@ -870,6 +870,9 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 			}
 		}
 
+		if currentUp.ID() == "zen" {
+			s.logWarn("zen attempt", map[string]any{"model": current.ID, "url": outURL, "bytes": len(outbound)})
+		}
 		upRes, err := send(outURL, headers, outbound)
 		if err != nil {
 			s.logWarn("upstream send failed", map[string]any{

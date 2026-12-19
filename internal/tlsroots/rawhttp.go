@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	utls "github.com/refraction-networking/utls"
 )
@@ -123,6 +124,11 @@ func (t *OrderedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	// deadline closes the connection from the watcher below.
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
+	} else {
+		// Bound dial->response-head so a stalled handshake/head
+		// errors visibly instead of hanging silently; cleared
+		// once the head is read so streaming bodies stay live.
+		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
 	stopWatch := watchContext(ctx, conn)
 	fail := func(err error) (*http.Response, error) {
@@ -194,6 +200,9 @@ func (t *OrderedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			continue
 		}
 		break
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		_ = conn.SetDeadline(time.Time{})
 	}
 	res.Request = req
 	res.TLS = tlsState
