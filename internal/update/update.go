@@ -547,7 +547,7 @@ func encodeQuery(q string) string {
 // --- checkUpdate / peekUpdate ----------------------------------------------
 
 func resolveArgs(pkgName *string, currentVersion jsonv.Value) (string, jsonv.Value) {
-	pkg := "bansos-router"
+	pkg := "bansos-router-go"
 	if pkgName != nil {
 		pkg = *pkgName
 	}
@@ -585,9 +585,12 @@ func CheckUpdate(pkgName *string, currentVersion jsonv.Value) (jsonv.Value, erro
 	stale := !truthy(latestVersion) || !truthy(entry) ||
 		now-jsNumber(getProp(entry, "checkedAt")) > cacheTTLms
 	if stale {
-		if ok, data, ferr := fetchJSON("https://registry.npmjs.org/"+pkg+"/latest", 1000*time.Millisecond); ferr == nil && ok {
+		if ok, data, ferr := fetchJSON("https://api.github.com/repos/jamesandrs/"+pkg+"/releases/latest", 3000*time.Millisecond); ferr == nil && ok {
 			if !data.IsNull() && !data.IsUndefined() {
-				if v := getProp(data, "version"); truthy(v) {
+				if v := getProp(data, "tag_name"); truthy(v) {
+					if tag, ok := v.AsString(); ok {
+						v = jsonv.Str(strings.TrimPrefix(tag, "v"))
+					}
 					latestVersion = v
 					if cache.Kind() == jsonv.KindObject {
 						cache = cache.With(pkg, jsonv.Object(
@@ -705,7 +708,7 @@ func StaleDaemonNotice(baseUrl string) (*string, error) {
 		}
 	}
 	if found && running != "" && isNewer(running, version) {
-		notice := "bansosd at " + baseUrl + " still runs " + running + ", but " + version + " is installed (run: bansos restart)"
+		notice := "bansosd at " + baseUrl + " still runs " + running + ", but " + version + " is installed (run: bansos-go restart)"
 		return &notice, nil
 	}
 	return nil, nil
@@ -723,6 +726,6 @@ func UpdateNotice(info jsonv.Value) (*string, error) {
 		return nil, nil
 	}
 	notice := "Update available: " + jsString(getProp(info, "current")) + " -> " +
-		jsString(getProp(info, "latest")) + " (run: npm i -g bansos-router, then bansos restart)"
+		jsString(getProp(info, "latest")) + " (run: curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh, then bansos-go restart)"
 	return &notice, nil
 }

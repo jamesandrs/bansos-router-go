@@ -91,7 +91,7 @@ export function AppSidebar({ activeTab, onSelectTab, isOpen }: AppSidebarProps) 
       {/* Sidebar Footer */}
       <div className="p-2 border-t border-[#1c1f2b] bg-[#0b0c12] text-xs text-[#71717a]">
         <a
-          href="https://github.com/ihsan-ramadhan/bansos-router"
+          href="https://github.com/jamesandrs/bansos-router-go"
           target="_blank"
           rel="noreferrer"
           aria-label="GitHub Repository"

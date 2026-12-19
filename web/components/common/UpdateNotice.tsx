@@ -6,9 +6,9 @@ interface UpdateNoticeProps {
   latest: string;
 }
 
-const INSTALL = "npm i -g bansos-router";
+const INSTALL = "curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh";
 // the dashboard's Restart reloads config in the same process, so new code needs a fresh one
-const RESTART = "bansos restart";
+const RESTART = "bansos-go restart";
 
 function CommandRow({ step, command }: { step: string; command: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
@@ -111,7 +111,7 @@ export function UpdateNotice({ current, latest }: UpdateNoticeProps) {
           <CommandRow step="1. Install" command={INSTALL} />
           <CommandRow step="2. Restart" command={RESTART} />
           <a
-            href={`https://github.com/ihsan-ramadhan/bansos-router/releases/tag/v${latest}`}
+            href={`https://github.com/jamesandrs/bansos-router-go/releases/tag/v${latest}`}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-block text-xs text-[#7cb4fb] underline underline-offset-2 hover:text-[#a5ccfc]"

@@ -63,7 +63,7 @@ export function HealthCard({ active }: { active: boolean }) {
               Daemon running, version <span className="font-mono">{report.version}</span>
               {report.update.hasUpdate && (
                 <span className="text-amber-300">
-                  {" "}· {report.update.latest} is available (<code className="font-mono">npm i -g bansos-router</code>)
+                  {" "}· {report.update.latest} is available (<code className="font-mono">curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh</code>)
                 </span>
               )}
             </span>
