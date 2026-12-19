@@ -79,6 +79,8 @@ export function toProviderModel(m: ModelItem) {
           thinking: {
             mode: "effort",
             efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+            effortMap: { max: "max" },
+            defaultLevel: "max",
           },
         }
       : {}),
