@@ -21,6 +21,7 @@ import (
 	"github.com/jamesandrs/bansos-router-go/internal/relay"
 	"github.com/jamesandrs/bansos-router-go/internal/routing"
 	"github.com/jamesandrs/bansos-router-go/internal/security"
+	"github.com/jamesandrs/bansos-router-go/internal/tlsroots"
 	"github.com/jamesandrs/bansos-router-go/internal/upstreams"
 )
 
@@ -875,7 +876,7 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 
 	callerTools := protocols.CallerToolsFromBody(toJSONV(body))
 	relayState := loadRelayState()
-	send := func(outURL string, headers http.Header, payload []byte) (*http.Response, error) {
+	send := func(outURL string, headers http.Header, payload []byte, variant int, fresh bool) (*http.Response, error) {
 		if err := currentUp.Pace(ctx, current); err != nil {
 			return nil, err
 		}
@@ -884,15 +885,29 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		// to the stock transport, so relay egress is unchanged and
 		// only the direct/fallback opencode.ai request is raw.
 		client := s.client
-		if currentUp.ID() == "zen" && s.zenClient != nil {
-			client = s.zenClient
+		reqCtx := ctx
+		if currentUp.ID() == "zen" {
+			reqCtx = tlsroots.WithZenFingerprint(ctx, variant, fresh)
+			if s.zenClient != nil {
+				client = s.zenClient
+			}
 		}
 		// relay egress (TS relayFetch): strict security and upstreams
 		// with relayAllowed=false (local, ovh) always go direct
-		return relay.Fetch(ctx, client,
+		return relay.Fetch(reqCtx, client,
 			relay.State{Enabled: relayState.Enabled, URL: relayState.URL},
 			"POST", outURL, headers, payload,
 			cfg.Security.RelayAllowed() && currentUp.RelayAllowed())
+	}
+
+	// One Zen fingerprint-rotation budget per client request, shared
+	// across inline retries, backoff retries, and failover attempts.
+	zenRotations := 0
+	zenVariant := 0
+	zenFresh := false
+	zenFreeAuth := func(h http.Header) bool {
+		v := h["authorization"]
+		return len(v) == 1 && v[0] == "Bearer public"
 	}
 
 	maxAttempts := max(maxFailoverRetries, len(comboQueue)-1)
@@ -987,9 +1002,17 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		}
 
 		if currentUp.ID() == "zen" {
+			if zenRotations == 0 {
+				zenVariant = upstreams.ZenFingerprintVariant()
+			}
+			zenFresh = zenRotations > 0 || zenVariant != 0
 			s.logWarn("zen attempt", map[string]any{"model": current.ID, "url": outURL, "bytes": len(outbound)})
 		}
-		upRes, err := send(outURL, headers, outbound)
+		zenVariantArg, zenFreshArg := 0, false
+		if currentUp.ID() == "zen" {
+			zenVariantArg, zenFreshArg = zenVariant, zenFresh
+		}
+		upRes, err := send(outURL, headers, outbound, zenVariantArg, zenFreshArg)
 		if err != nil {
 			s.logWarn("upstream send failed", map[string]any{
 				"model": current.ID, "upstream": currentUp.ID(), "url": outURL,
@@ -1003,33 +1026,49 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 			continue
 		}
 
-		// gate 429 on an unrecognised tool vocabulary: resend once shaped
+		// Zen 429 (free tier only): resend the same turn under a fresh
+		// fingerprint, up to 3 rotations. Non-Zen 429 on an
+		// unrecognised tool vocabulary: resend once shaped.
 		if upRes.StatusCode == 429 {
 			peek, _ := io.ReadAll(io.LimitReader(upRes.Body, 1<<20))
 			rest, _ := io.ReadAll(upRes.Body)
 			_ = upRes.Body.Close()
 			upRes.Body = io.NopCloser(bytes.NewReader(append(peek, rest...)))
-			if gateToolsetRE.Match(peek) && currentUp.ID() == "zen" {
-				// free-tier gate: rotate session identity, resend shaped
-				upstreams.RotateZenIdentity()
-				for k, v := range upstreams.FreshZenHeaders() {
-					headers.Del(k)
-					headers[strings.ToLower(k)] = []string{v}
-				}
-				shaped := currentUp.RetryShape(transformed, current)
-				if shaped == nil {
-					shaped = transformed
-				}
-				s.logWarn("zen free-usage limit, rotated identity and retrying",
-					map[string]any{"model": current.ID, "upstream": currentUp.ID(), "status": 429})
-				if res2, err2 := send(outURL, headers, encode(shaped)); err2 == nil {
+			if currentUp.ID() == "zen" && zenFreeAuth(headers) && !upstreams.ZenRotationDisabled() {
+				for upRes.StatusCode == 429 && zenRotations < 3 &&
+					!upstreams.ZenRotationDisabled() &&
+					upRes.Header.Get("x-should-retry") != "false" {
+					headers, zenVariant = upstreams.RotateZenFingerprint(headers)
+					zenFresh = true
+					zenRotations++
+					shaped := currentUp.RetryShape(transformed, current)
+					payload := shaped
+					if payload == nil {
+						payload = transformed
+					}
+					outbound = encode(payload)
+					s.logWarn("zen 429, rotated fingerprint and retrying",
+						map[string]any{"model": current.ID, "upstream": currentUp.ID(),
+							"status": 429, "rotation": zenRotations, "variant": zenVariant})
+					res2, err2 := send(outURL, headers, outbound, zenVariant, zenFresh)
+					if err2 != nil {
+						upRes = &http.Response{StatusCode: 502, Header: http.Header{},
+							Body: io.NopCloser(bytes.NewReader(nil))}
+						break
+					}
 					upRes = res2
+					if upRes.StatusCode == 429 {
+						peek2, _ := io.ReadAll(io.LimitReader(upRes.Body, 1<<20))
+						rest2, _ := io.ReadAll(upRes.Body)
+						_ = upRes.Body.Close()
+						upRes.Body = io.NopCloser(bytes.NewReader(append(peek2, rest2...)))
+					}
 				}
-			} else if gateToolsetRE.Match(peek) {
+			} else if currentUp.ID() != "zen" && gateToolsetRE.Match(peek) {
 				if shaped := currentUp.RetryShape(transformed, current); shaped != nil {
 					s.logWarn("upstream rejected the tool set, retrying with its own vocabulary",
 						map[string]any{"model": current.ID, "upstream": currentUp.ID(), "status": 429})
-					if res2, err2 := send(outURL, headers, encode(shaped)); err2 == nil {
+					if res2, err2 := send(outURL, headers, encode(shaped), 0, false); err2 == nil {
 						upRes = res2
 					} else {
 						upRes = &http.Response{StatusCode: 502, Header: http.Header{},
@@ -1068,7 +1107,17 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 				return nil, &forwardError{status: 502, message: "upstream request failed"}
 			}
 			waitedMs += retryMs
-			res2, err2 := send(outURL, headers, outbound)
+			if currentUp.ID() == "zen" && upRes.StatusCode == 429 && zenRotations < 3 &&
+				!upstreams.ZenRotationDisabled() && zenFreeAuth(headers) {
+				headers, zenVariant = upstreams.RotateZenFingerprint(headers)
+				zenFresh = true
+				zenRotations++
+			}
+			zenVariantArg, zenFreshArg := 0, false
+			if currentUp.ID() == "zen" {
+				zenVariantArg, zenFreshArg = zenVariant, zenFresh
+			}
+			res2, err2 := send(outURL, headers, outbound, zenVariantArg, zenFreshArg)
 			if err2 != nil {
 				upRes = &http.Response{StatusCode: 502, Header: http.Header{},
 					Body: io.NopCloser(bytes.NewReader(nil))}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -391,5 +392,248 @@ func TestProtocolsAndStreaming(t *testing.T) {
 		`{"model":"m-a","input":"hi","stream":true}`, nil)
 	if code != 200 || !strings.Contains(raw, "response.created") || !strings.Contains(raw, "hel") {
 		t.Fatalf("responses stream: %d %s", code, raw)
+	}
+}
+
+// zenPersistFakeUpstream mimics the real zen upstream's identity
+// persistence: RequestHeaders returns the last identity the stub saw
+// (baseline before any hit), standing in for opencodeHeaders reading
+// the rotated identity file.
+type zenPersistFakeUpstream struct {
+	fakeUpstream
+	mu          sync.Mutex
+	lastSession string
+	lastUA      string
+	lastTrace   string
+}
+
+func (f *zenPersistFakeUpstream) RequestHeaders(_ *upstreams.ModelDef, _ http.Header) map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	session := f.lastSession
+	if session == "" {
+		session = "ses_baseline_server_test"
+	}
+	ua := f.lastUA
+	if ua == "" {
+		ua = "opencode/latest/2.1.3/cli"
+	}
+	trace := f.lastTrace
+	if trace == "" {
+		trace = "00-baseline-baseline-01"
+	}
+	return map[string]string{
+		"Authorization":      "Bearer public",
+		"x-opencode-session": session,
+		"x-opencode-project": "proj_baseline_server_test",
+		"User-Agent":         ua,
+		"traceparent":        trace,
+	}
+}
+
+// recordedUA returns the opencode UA from the wire. Over the stock Go
+// transport (localhost stubs bypass the raw zen transport) the
+// lowercase user-agent key is missed by net/http, which also emits
+// its default Go UA; the real zen wire has exactly one UA line.
+func recordedUA(r *http.Request) string {
+	vs := r.Header.Values("User-Agent")
+	for _, v := range vs {
+		if strings.HasPrefix(v, "opencode/") {
+			return v
+		}
+	}
+	if len(vs) > 0 {
+		return vs[0]
+	}
+	return ""
+}
+
+func (f *zenPersistFakeUpstream) note(r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastSession = r.Header.Get("x-opencode-session")
+	f.lastUA = recordedUA(r)
+	f.lastTrace = r.Header.Get("traceparent")
+}
+
+type zenHitRecorder struct {
+	mu       sync.Mutex
+	sessions []string
+	uas      []string
+	traces   []string
+}
+
+func (rec *zenHitRecorder) note(r *http.Request) {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.sessions = append(rec.sessions, r.Header.Get("x-opencode-session"))
+	rec.uas = append(rec.uas, recordedUA(r))
+	rec.traces = append(rec.traces, r.Header.Get("traceparent"))
+}
+
+func (rec *zenHitRecorder) snapshot() (sessions, uas, traces []string) {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return append([]string(nil), rec.sessions...),
+		append([]string(nil), rec.uas...), append([]string(nil), rec.traces...)
+}
+
+func isolateZenRotationEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("BANSOS_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BANSOS_ZEN_ROTATION", "")
+	t.Setenv("BANSOS_OPENCODE_UA", "")
+}
+
+func assertDistinctNonEmpty(t *testing.T, name string, vals []string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, v := range vals {
+		if v == "" {
+			t.Fatalf("%s contains empty value: %v", name, vals)
+		}
+		if seen[v] {
+			t.Fatalf("%s duplicate %q in %v", name, v, vals)
+		}
+		seen[v] = true
+	}
+}
+
+func TestZen429RotationRetriesWithFreshFingerprint(t *testing.T) {
+	isolateZenRotationEnv(t)
+	fake := &zenPersistFakeUpstream{fakeUpstream: fakeUpstream{id: "zen",
+		models: []upstreams.ModelDef{model("m-zen", "zen", 100_000, 4096)}}}
+	rec := &zenHitRecorder{}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		rec.note(r)
+		fake.note(r)
+		if n <= 2 {
+			// No "free usage limit" text: any free-zen 429 rotates.
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"message":"quota exceeded, try again later"}}`))
+			return
+		}
+		chatOK("rotated-ok")(w, r)
+	}))
+	defer srv.Close()
+	fake.chatURL = srv.URL
+
+	s, _ := newTestServer(t, config.Default(), []upstreams.Upstream{fake}, nil)
+	code, _, raw := do(t, s, "POST", "/v1/chat/completions",
+		`{"model":"m-zen","messages":[{"role":"user","content":"hi"}]}`, nil)
+	if code != 200 || !strings.Contains(raw, "rotated-ok") {
+		t.Fatalf("rotated retry: %d %s", code, raw)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("calls = %d, want 3 (initial + 2 rotations)", calls.Load())
+	}
+	sessions, uas, traces := rec.snapshot()
+	assertDistinctNonEmpty(t, "sessions", sessions)
+	assertDistinctNonEmpty(t, "user-agents", uas)
+	assertDistinctNonEmpty(t, "traceparents", traces)
+	if sessions[0] != "ses_baseline_server_test" {
+		t.Fatalf("first session = %q, want baseline", sessions[0])
+	}
+	wantUAs := []string{
+		"opencode/latest/2.1.3/cli",
+		"opencode/latest/2.6.4/cli",
+		"opencode/local/2.6.4/cli",
+	}
+	for i := range wantUAs {
+		if uas[i] != wantUAs[i] {
+			t.Fatalf("UA[%d] = %q, want pool progression %q (all %v)", i, uas[i], wantUAs[i], uas)
+		}
+	}
+}
+
+func TestZen429RotationExhaustionThenCooldown(t *testing.T) {
+	isolateZenRotationEnv(t)
+	fake := &zenPersistFakeUpstream{fakeUpstream: fakeUpstream{id: "zen",
+		models: []upstreams.ModelDef{model("m-zen", "zen", 100_000, 4096)}}}
+	rec := &zenHitRecorder{}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		rec.note(r)
+		fake.note(r)
+		// Retry-After beyond the backoff budget suppresses same-model
+		// backoff resends so the hit count isolates inline rotation.
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+	}))
+	defer srv.Close()
+	fake.chatURL = srv.URL
+
+	s, _ := newTestServer(t, config.Default(), []upstreams.Upstream{fake}, nil)
+	code, _, _ := do(t, s, "POST", "/v1/chat/completions",
+		`{"model":"m-zen","messages":[{"role":"user","content":"hi"}]}`, nil)
+	if code != 429 {
+		t.Fatalf("exhausted first request: got %d, want 429", code)
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("calls = %d, want exactly 4 (initial + 3 rotations)", calls.Load())
+	}
+	sessions, _, _ := rec.snapshot()
+	assertDistinctNonEmpty(t, "sessions", sessions)
+
+	// Cooldown applies, but a second client request still reaches the
+	// stub (no failover target); its first hit must start from the
+	// persisted rotated identity (sessions[3]), never a burned one
+	// (baseline + the sessions superseded by rotations 1-3 are
+	// sessions[:3] as recorded).
+	code, _, _ = do(t, s, "POST", "/v1/chat/completions",
+		`{"model":"m-zen","messages":[{"role":"user","content":"hi"}]}`, nil)
+	if code != 429 {
+		t.Fatalf("second request: got %d, want 429", code)
+	}
+	sessions, _, _ = rec.snapshot()
+	if len(sessions) != 8 {
+		t.Fatalf("hits = %d %v, want 8 (per-request budget resets)", len(sessions), sessions)
+	}
+	secondFirst := sessions[4]
+	for _, burned := range sessions[:3] {
+		if secondFirst == burned {
+			t.Fatalf("second request reused burned session %q (all %v)", burned, sessions)
+		}
+	}
+	if secondFirst != sessions[3] {
+		t.Fatalf("second first session = %q, want persisted identity %q (all %v)", secondFirst, sessions[3], sessions)
+	}
+	assertDistinctNonEmpty(t, "second-request sessions", sessions[4:])
+}
+
+func TestNonZen429RetryKeepsFingerprint(t *testing.T) {
+	fake := &zenPersistFakeUpstream{fakeUpstream: fakeUpstream{id: "a",
+		models: []upstreams.ModelDef{model("m-a", "a", 100_000, 4096)}}}
+	rec := &zenHitRecorder{}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		rec.note(r)
+		fake.note(r)
+		if n == 1 {
+			w.Header().Set("Retry-After-Ms", "1")
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+			return
+		}
+		chatOK("plain-retry")(w, r)
+	}))
+	defer srv.Close()
+	fake.chatURL = srv.URL
+
+	s, _ := newTestServer(t, config.Default(), []upstreams.Upstream{fake}, nil)
+	code, _, raw := do(t, s, "POST", "/v1/chat/completions",
+		`{"model":"m-a","messages":[{"role":"user","content":"hi"}]}`, nil)
+	if code != 200 || !strings.Contains(raw, "plain-retry") || calls.Load() != 2 {
+		t.Fatalf("non-zen retry: %d calls=%d %s", code, calls.Load(), raw)
+	}
+	sessions, uas, traces := rec.snapshot()
+	if sessions[0] != sessions[1] || uas[0] != uas[1] || traces[0] != traces[1] {
+		t.Fatalf("non-zen fingerprint changed across retry: sessions=%v uas=%v traces=%v", sessions, uas, traces)
 	}
 }

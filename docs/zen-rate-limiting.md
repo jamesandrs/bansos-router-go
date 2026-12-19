@@ -58,6 +58,13 @@ rotate identities/fingerprints to evade limits.
 - On `429 FreeUsageLimitError`: same-model retry/fallback per retry
   settings, cooldown honoring Retry-After, failover to other
   providers in combo order.
-- Does **not** rotate IPs, identities, or fingerprints to evade the
-  quota. If your IP is limited, wait for reset, use another
-  provider/model, or use a paid Zen key.
+- On any free-tier Zen `429`, rotates the client-controlled fingerprint
+  and retries the same turn: fresh session/parent/project/affinity ids,
+  User-Agent from a small pool, fresh trace/request ids, a Bun-family
+  TLS ClientHello variant, and a fresh TLS session — up to 3 rotations
+  per client request, then the existing cooldown/failover path. It
+  never rotates the egress IP: a purely IP-keyed quota still ends in
+  cooldown and requires waiting for reset, another provider/model, or
+  a paid Zen key. Set `BANSOS_ZEN_ROTATION=off` to disable rotation
+  entirely, or `BANSOS_OPENCODE_UA` to pin the User-Agent (identity and
+  TLS rotation still apply).

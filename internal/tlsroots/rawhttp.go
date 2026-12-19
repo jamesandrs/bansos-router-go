@@ -44,6 +44,33 @@ type OrderedTransport struct {
 	TLSConfig *tls.Config
 }
 
+type zenFingerprintCtxKey struct{}
+
+type zenFingerprintCtxValue struct {
+	variant int
+	fresh   bool
+}
+
+// WithZenFingerprint carries a Zen TLS fingerprint variant (0-3) and
+// fresh-session flag on ctx for the ordered transport. Returns ctx
+// unchanged for the baseline variant without a fresh session.
+func WithZenFingerprint(ctx context.Context, variant int, freshSession bool) context.Context {
+	if variant == 0 && !freshSession {
+		return ctx
+	}
+	return context.WithValue(ctx, zenFingerprintCtxKey{}, zenFingerprintCtxValue{
+		variant: variant & 3,
+		fresh:   freshSession,
+	})
+}
+
+func zenFingerprintFromContext(ctx context.Context) (int, bool) {
+	if v, ok := ctx.Value(zenFingerprintCtxKey{}).(zenFingerprintCtxValue); ok {
+		return v.variant, v.fresh
+	}
+	return 0, false
+}
+
 // zenHeaderOrder is the Bun fetch wire order/casing captured from
 // the TS daemon (it runs under Bun, not Node): canonical names for
 // standard headers, lowercase for x-* and trace headers.
@@ -150,6 +177,11 @@ func (t *OrderedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			cfg.RootCAs = RootCAs()
 		}
 		cfg.NextProtos = []string{"http/1.1"}
+		variant, freshSession := zenFingerprintFromContext(ctx)
+		var sessionCache utls.ClientSessionCache = zenUTLSSessionCache
+		if freshSession {
+			sessionCache = nil
+		}
 		uconn := utls.UClient(conn, &utls.Config{
 			ServerName:         cfg.ServerName,
 			RootCAs:            cfg.RootCAs,
@@ -159,10 +191,10 @@ func (t *OrderedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			// Session cache lets TLS1.2 tickets resume; TLS1.3
 			// PSK resumption is skipped (no psk extension in the
 			// Bun first-connection hello we replicate).
-			ClientSessionCache:                 zenUTLSSessionCache,
+			ClientSessionCache:                 sessionCache,
 			PreferSkipResumptionOnNilExtension: true,
 		}, utls.HelloCustom)
-		if err := uconn.ApplyPreset(bunHelloSpec(cfg.ServerName)); err != nil {
+		if err := uconn.ApplyPreset(bunHelloSpec(cfg.ServerName, variant)); err != nil {
 			return fail(err)
 		}
 		if err := uconn.HandshakeContext(ctx); err != nil {
@@ -397,7 +429,14 @@ var zenUTLSSessionCache = utls.NewLRUClientSessionCache(0)
 // 002b, groups 11ec/001d/0017/0018 with MLKEM768+x25519 key
 // shares, sigalgs as listed, ALPN http/1.1 only, no GREASE, no
 // sigalgs_cert. JA3 1523504b38f0fae0d881d4b6554aac1b (with SNI).
-func bunHelloSpec(serverName string) *utls.ClientHelloSpec {
+func bunHelloSpec(serverName string, variant int) *utls.ClientHelloSpec {
+	variant &= 3
+	curves := []utls.CurveID{utls.X25519, utls.CurveP256, utls.CurveP384}
+	keyShares := []utls.KeyShare{{Group: utls.X25519}}
+	if variant&1 == 0 {
+		curves = append([]utls.CurveID{utls.X25519MLKEM768}, curves...)
+		keyShares = append([]utls.KeyShare{{Group: utls.X25519MLKEM768}}, keyShares...)
+	}
 	exts := []utls.TLSExtension{}
 	if serverName != "" {
 		exts = append(exts, &utls.SNIExtension{ServerName: serverName})
@@ -405,11 +444,13 @@ func bunHelloSpec(serverName string) *utls.ClientHelloSpec {
 	exts = append(exts,
 		&utls.ExtendedMasterSecretExtension{},
 		&utls.RenegotiationInfoExtension{Renegotiation: utls.RenegotiateOnceAsClient},
-		&utls.SupportedCurvesExtension{Curves: []utls.CurveID{
-			utls.X25519MLKEM768, utls.X25519, utls.CurveP256, utls.CurveP384,
-		}},
+		&utls.SupportedCurvesExtension{Curves: curves},
 		&utls.SupportedPointsExtension{SupportedPoints: []byte{0}},
-		&utls.SessionTicketExtension{},
+	)
+	if variant&2 == 0 {
+		exts = append(exts, &utls.SessionTicketExtension{})
+	}
+	exts = append(exts,
 		&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
 		&utls.StatusRequestExtension{},
 		&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{
@@ -426,10 +467,7 @@ func bunHelloSpec(serverName string) *utls.ClientHelloSpec {
 			utls.PKCS1WithSHA1,          // 0201
 		}},
 		&utls.SCTExtension{},
-		&utls.KeyShareExtension{KeyShares: []utls.KeyShare{
-			{Group: utls.X25519MLKEM768},
-			{Group: utls.X25519},
-		}},
+		&utls.KeyShareExtension{KeyShares: keyShares},
 		&utls.PSKKeyExchangeModesExtension{Modes: []uint8{utls.PskModeDHE}},
 		&utls.SupportedVersionsExtension{Versions: []uint16{
 			utls.VersionTLS13, utls.VersionTLS12,

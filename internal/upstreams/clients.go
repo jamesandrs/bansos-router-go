@@ -1134,15 +1134,47 @@ func openCodeUA() string {
 }
 
 type zenIdentity struct {
-	Session string `json:"session"`
-	Project string `json:"project"`
+	Session    string `json:"session"`
+	Project    string `json:"project"`
+	Parent     string `json:"parent,omitempty"`
+	Rotated    bool   `json:"rotated,omitempty"`
+	Supersedes string `json:"supersedes,omitempty"`
 }
 
 var (
 	zenIdentityMu     sync.Mutex
 	cachedZenIdentity *zenIdentity
 	lastIdentityCheck time.Time
+	zenRotationCount  int
+	burnedZenSession  string
 )
+
+// zenUAPool is indexed by zenRotationCount % len(pool).
+var zenUAPool = []string{
+	"opencode/latest/2.1.3/cli",
+	"opencode/latest/2.6.4/cli",
+	"opencode/local/2.6.4/cli",
+}
+
+const zenRotationEnv = "BANSOS_ZEN_ROTATION"
+
+// ZenRotationDisabled reports the BANSOS_ZEN_ROTATION=off kill switch.
+func ZenRotationDisabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(zenRotationEnv)), "off")
+}
+
+func zenUAForCount(count int) string {
+	if strings.TrimSpace(os.Getenv(openCodeUAEnv)) != "" {
+		return openCodeUA()
+	}
+	return zenUAPool[count%len(zenUAPool)]
+}
+
+func zenRotationCountValue() int {
+	zenIdentityMu.Lock()
+	defer zenIdentityMu.Unlock()
+	return zenRotationCount
+}
 
 const identityCacheTTL = 30 * time.Second
 
@@ -1152,9 +1184,19 @@ func zenIdentityFile() string {
 
 func saveZenIdentityLocked(identity zenIdentity) {
 	cachedZenIdentity = &identity
+	lastIdentityCheck = time.Now()
+	if identity.Supersedes != "" {
+		burnedZenSession = identity.Supersedes
+	}
 	_ = os.MkdirAll(config.Dir(), 0o755)
 	if data, err := json.MarshalIndent(identity, "", "  "); err == nil {
 		_ = os.WriteFile(zenIdentityFile(), data, 0o644)
+	}
+}
+
+func hydrateBurnedLocked(identity zenIdentity) {
+	if identity.Supersedes != "" {
+		burnedZenSession = identity.Supersedes
 	}
 }
 
@@ -1170,13 +1212,40 @@ func saveZenIdentity(identity zenIdentity) {
 func loadZenIdentity() zenIdentity {
 	zenIdentityMu.Lock()
 	defer zenIdentityMu.Unlock()
+	return loadZenIdentityLocked()
+}
+
+// loadZenIdentityLocked is loadZenIdentity with zenIdentityMu held.
+func loadZenIdentityLocked() zenIdentity {
 	now := time.Now()
 	if cachedZenIdentity != nil && now.Sub(lastIdentityCheck) < identityCacheTTL {
+		hydrateBurnedLocked(*cachedZenIdentity)
 		return *cachedZenIdentity
 	}
 	lastIdentityCheck = now
 
+	// A rotated identity file must not be resurrected over by the DB
+	// session it superseded. Adopt the DB only when it names a
+	// genuinely new session.
+	if data, err := os.ReadFile(zenIdentityFile()); err == nil {
+		var parsed zenIdentity
+		if json.Unmarshal(data, &parsed) == nil && parsed.Session != "" && parsed.Project != "" && parsed.Rotated {
+			if local, ok := findLocalOpenCodeIdentity(); ok && local.Session != parsed.Supersedes {
+				hydrateBurnedLocked(parsed)
+				local.Rotated = false
+				local.Supersedes = ""
+				saveZenIdentityLocked(local)
+				hydrateBurnedLocked(parsed)
+				return local
+			}
+			cachedZenIdentity = &parsed
+			hydrateBurnedLocked(parsed)
+			return parsed
+		}
+	}
+
 	if local, ok := findLocalOpenCodeIdentity(); ok {
+		hydrateBurnedLocked(local)
 		saveZenIdentityLocked(local)
 		return local
 	}
@@ -1184,6 +1253,7 @@ func loadZenIdentity() zenIdentity {
 		var parsed zenIdentity
 		if json.Unmarshal(data, &parsed) == nil && parsed.Session != "" && parsed.Project != "" {
 			cachedZenIdentity = &parsed
+			hydrateBurnedLocked(parsed)
 			return parsed
 		}
 	}
@@ -1193,6 +1263,27 @@ func loadZenIdentity() zenIdentity {
 	}
 	saveZenIdentityLocked(fallback)
 	return fallback
+}
+
+// mintRotatedZenIdentityLocked mints a fresh rotated identity superseding
+// burned, advancing the rotation counter. zenIdentityMu must be held.
+func mintRotatedZenIdentityLocked(burned string) zenIdentity {
+	zenRotationCount++
+	session := generateSessionID()
+	parent := generateSessionID()
+	for parent == session {
+		parent = generateSessionID()
+	}
+	identity := zenIdentity{
+		Session:    session,
+		Project:    randomHex(20),
+		Parent:     parent,
+		Rotated:    true,
+		Supersedes: burned,
+	}
+	burnedZenSession = burned
+	saveZenIdentityLocked(identity)
+	return identity
 }
 
 // findLocalOpenCodeIdentity reads the newest session from opencode's own
@@ -1356,14 +1447,40 @@ func opencodeHeaders(caller http.Header, withRequestHeader bool) map[string]stri
 			}
 		}
 	}
-	if headers["x-opencode-session"] != "" && headers["x-opencode-project"] != "" {
+	// Load before any passthrough-save so a burned caller session
+	// cannot overwrite (resurrect) the rotated identity.
+	identity := loadZenIdentity()
+	zenIdentityMu.Lock()
+	burned := burnedZenSession
+	zenIdentityMu.Unlock()
+
+	callerSession := headers["x-opencode-session"]
+	callerBurned := burned != "" && callerSession == burned
+	identityBurned := burned != "" && identity.Session == burned
+	if identityBurned && (callerBurned || callerSession == "") && !ZenRotationDisabled() {
+		zenIdentityMu.Lock()
+		identity = loadZenIdentityLocked()
+		if identity.Session == burned {
+			identity = mintRotatedZenIdentityLocked(burned)
+		}
+		zenIdentityMu.Unlock()
+	}
+	if callerBurned {
+		for _, name := range []string{
+			"x-opencode-session", "x-opencode-session-id",
+			"x-opencode-parent-session-id", "x-session-affinity",
+			"x-session-id", "x-parent-session-id", "x-opencode-project",
+		} {
+			delete(headers, name)
+		}
+	} else if headers["x-opencode-session"] != "" && headers["x-opencode-project"] != "" {
 		saveZenIdentity(zenIdentity{
 			Session: headers["x-opencode-session"],
 			Project: headers["x-opencode-project"],
+			Parent:  headers["x-opencode-parent-session-id"],
 		})
 	}
 
-	identity := loadZenIdentity()
 	traceID := randomHex(16)
 	spanID := randomHex(8)
 	parentSpanID := randomHex(8)
@@ -1375,8 +1492,17 @@ func opencodeHeaders(caller http.Header, withRequestHeader bool) map[string]stri
 	if project == "" {
 		project = identity.Project
 	}
+	parent := headers["x-opencode-parent-session-id"]
+	if parent == "" {
+		parent = identity.Parent
+	}
 
-	if headers["User-Agent"] == "" {
+	// UA precedence: env pin > rotated pool > caller passthrough > fallback.
+	if strings.TrimSpace(os.Getenv(openCodeUAEnv)) != "" {
+		headers["User-Agent"] = openCodeUA()
+	} else if identity.Rotated {
+		headers["User-Agent"] = zenUAForCount(zenRotationCountValue())
+	} else if headers["User-Agent"] == "" {
 		headers["User-Agent"] = openCodeUA()
 	}
 	if _, ok := headers["authorization"]; !ok {
@@ -1390,9 +1516,14 @@ func opencodeHeaders(caller http.Header, withRequestHeader bool) map[string]stri
 	if _, ok := headers["x-opencode-session-id"]; !ok {
 		headers["x-opencode-session-id"] = session
 	}
-	if _, ok := headers["x-session-affinity"]; !ok {
-		headers["x-session-affinity"] = session
+	if parent != "" {
+		headers["x-opencode-parent-session-id"] = parent
 	}
+	affinity := parent
+	if affinity == "" {
+		affinity = session
+	}
+	headers["x-session-affinity"] = affinity
 	if _, ok := headers["b3"]; !ok {
 		headers["b3"] = traceID + "-" + spanID + "-1-" + parentSpanID
 	}
@@ -1935,17 +2066,76 @@ func (u *zenUpstream) RetryShape(body map[string]any, m ModelDef) map[string]any
 	return out
 }
 
-// RotateZenIdentity mints a fresh session/project identity and saves it.
-// The free-tier gate keys quota to IP + session identity; a burned
-// identity 429s with FreeUsageLimitError even on an unused IP.
-func RotateZenIdentity() {
-	saveZenIdentity(zenIdentity{Session: generateSessionID(), Project: randomHex(20)})
+// ZenFingerprintVariant returns the current TLS fingerprint variant
+// (rotation count mod 4) for the initial attempt of a request that
+// starts on an already-rotated identity.
+func ZenFingerprintVariant() int {
 	zenIdentityMu.Lock()
-	lastIdentityCheck = time.Now()
-	zenIdentityMu.Unlock()
+	defer zenIdentityMu.Unlock()
+	return zenRotationCount % 4
 }
 
-// FreshZenHeaders rebuilds opencode headers after identity rotation.
-func FreshZenHeaders() map[string]string {
-	return opencodeHeaders(nil, false)
+func lowerHeaderClone(prev http.Header) http.Header {
+	out := make(http.Header, len(prev))
+	for k, vs := range prev {
+		lk := strings.ToLower(k)
+		cp := make([]string, len(vs))
+		copy(cp, vs)
+		if lk == k {
+			out[lk] = cp
+		} else if _, exists := out[lk]; !exists {
+			out[lk] = cp
+		}
+	}
+	return out
+}
+
+// RotateZenFingerprint burns the current session identity, mints a fresh
+// one, advances UA pool + TLS variant, and returns the complete
+// replacement header set (lowercase keys) plus the TLS variant for the
+// retry attempt. Non-identity headers from prev (authorization,
+// content-type, accept, accept-encoding) are preserved.
+func RotateZenFingerprint(prev http.Header) (http.Header, int) {
+	if ZenRotationDisabled() {
+		return lowerHeaderClone(prev), ZenFingerprintVariant()
+	}
+	zenIdentityMu.Lock()
+	current := loadZenIdentityLocked()
+	burned := current.Session
+	burnedZenSession = burned
+	identity := mintRotatedZenIdentityLocked(burned)
+	count := zenRotationCount
+	variant := count % 4
+	ua := zenUAForCount(count)
+	zenIdentityMu.Unlock()
+
+	out := lowerHeaderClone(prev)
+	for _, name := range []string{
+		"x-opencode-session", "x-opencode-session-id",
+		"x-opencode-parent-session-id", "x-session-affinity",
+		"x-session-id", "x-parent-session-id", "x-opencode-project",
+		"user-agent", "b3", "traceparent", "x-opencode-request",
+	} {
+		delete(out, name)
+	}
+	traceID := randomHex(16)
+	spanID := randomHex(8)
+	parentSpanID := randomHex(8)
+	out["x-opencode-session-id"] = []string{identity.Session}
+	out["x-opencode-session"] = []string{identity.Session}
+	out["x-opencode-parent-session-id"] = []string{identity.Parent}
+	out["x-session-affinity"] = []string{identity.Parent}
+	out["x-session-id"] = []string{identity.Session}
+	out["x-opencode-project"] = []string{identity.Project}
+	out["user-agent"] = []string{ua}
+	out["b3"] = []string{traceID + "-" + spanID + "-1-" + parentSpanID}
+	out["traceparent"] = []string{"00-" + traceID + "-" + spanID + "-01"}
+	out["x-opencode-request"] = []string{generateRequestID()}
+	if _, ok := out["x-opencode-client"]; !ok {
+		out["x-opencode-client"] = []string{"cli"}
+	}
+	if _, ok := out["authorization"]; !ok {
+		out["authorization"] = []string{"Bearer public"}
+	}
+	return out, variant
 }

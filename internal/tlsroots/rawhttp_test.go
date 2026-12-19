@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	utls "github.com/refraction-networking/utls"
 )
 
 // testCert returns a self-signed server cert for localhost/127.0.0.1
@@ -267,7 +269,7 @@ func TestOrderedTransportFallbackForNonMatchingHost(t *testing.T) {
 }
 
 func TestBunHelloSpecShape(t *testing.T) {
-	spec := bunHelloSpec("opencode.ai")
+	spec := bunHelloSpec("opencode.ai", 0)
 	if len(spec.CipherSuites) != 17 || spec.CipherSuites[0] != 0x1301 || spec.CipherSuites[16] != 0x0035 {
 		t.Fatalf("ciphers = %x", spec.CipherSuites)
 	}
@@ -276,7 +278,58 @@ func TestBunHelloSpecShape(t *testing.T) {
 	if len(spec.Extensions) != 13 {
 		t.Fatalf("extensions = %d, want 13", len(spec.Extensions))
 	}
-	if got := bunHelloSpec(""); len(got.Extensions) != 12 {
+	if got := bunHelloSpec("", 0); len(got.Extensions) != 12 {
 		t.Fatalf("no-SNI extensions = %d, want 12", len(got.Extensions))
+	}
+}
+
+func TestBunHelloSpecVariants(t *testing.T) {
+	shape := func(spec *utls.ClientHelloSpec) (mlkemCurve, mlkemShare, ticket bool, curves int) {
+		for _, ext := range spec.Extensions {
+			switch e := ext.(type) {
+			case *utls.SupportedCurvesExtension:
+				curves = len(e.Curves)
+				for _, c := range e.Curves {
+					if c == utls.X25519MLKEM768 {
+						mlkemCurve = true
+					}
+				}
+			case *utls.KeyShareExtension:
+				for _, ks := range e.KeyShares {
+					if ks.Group == utls.X25519MLKEM768 {
+						mlkemShare = true
+					}
+				}
+			case *utls.SessionTicketExtension:
+				ticket = true
+			}
+		}
+		return mlkemCurve, mlkemShare, ticket, curves
+	}
+	check := func(variant int, wantExts int, wantMLKEM, wantTicket bool) {
+		t.Helper()
+		spec := bunHelloSpec("opencode.ai", variant)
+		if len(spec.CipherSuites) != 17 {
+			t.Fatalf("v%d ciphers = %d, want 17", variant, len(spec.CipherSuites))
+		}
+		if len(spec.Extensions) != wantExts {
+			t.Fatalf("v%d extensions = %d, want %d", variant, len(spec.Extensions), wantExts)
+		}
+		mlkemCurve, mlkemShare, ticket, _ := shape(spec)
+		if mlkemCurve != wantMLKEM || mlkemShare != wantMLKEM {
+			t.Fatalf("v%d MLKEM curve/share = %v/%v, want %v", variant, mlkemCurve, mlkemShare, wantMLKEM)
+		}
+		if ticket != wantTicket {
+			t.Fatalf("v%d ticket = %v, want %v", variant, ticket, wantTicket)
+		}
+	}
+	check(0, 13, true, true)
+	check(1, 13, false, true)
+	check(2, 12, true, false)
+	check(3, 12, false, false)
+	// Masking: variant 5 (101) behaves as variant 1.
+	check(5, 13, false, true)
+	if got := bunHelloSpec("", 2); len(got.Extensions) != 11 {
+		t.Fatalf("v2 no-SNI extensions = %d, want 11", len(got.Extensions))
 	}
 }
