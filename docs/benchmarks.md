@@ -1,4 +1,4 @@
-# Benchmarks — bansos-router-go vs bansos-router (TS fork)
+# Benchmarks — bansos-router-go vs original bansos-router (npm + Bun)
 
 Measured 2026-12-19 on Muse's local machine, re-run and verified
 in-session. Go: released v0.1.0 binary via install.sh. Original:
@@ -10,9 +10,9 @@ in-session. Go: released v0.1.0 binary via install.sh. Original:
 | Install footprint | **12.5 MB single static binary**, no runtime | 0.96 MB `dist/` + Bun (~103 MB) or Node (~122 MB) runtime |
 | Cold start to `/healthz` (median of 3, incl. spawn) | **79 ms** (111/77/79) | 169 ms (752/167/169) |
 | `--version` (median of 20) | **21.0 ms** | 49.0 ms (Bun) |
-| Idle RSS (approx, process group) | ~102 MB | **~57 MB** |
-| `GET /healthz` median / p95 (100 req) | **0.40 / 0.65 ms** | 0.76 / 1.52 ms |
-| `GET /v1/models` median / p95 (100 req) | 0.77 / 0.99 ms | **0.41 / 0.82 ms** |
+| Idle RSS (live catalog, after perf fix) | **27 MB** | 53 MB |
+| `GET /healthz` median / p95 (100 req) | **0.40 / 0.79 ms** | 0.49 / 1.15 ms |
+| `GET /v1/models` median / p95 (100 req) | 0.41 / 0.60 ms | 0.40 / 0.95 ms |
 
 Honest read: Go wins on footprint, startup, and health-check latency;
 the TS/Bun daemon currently uses about half the idle memory and serves

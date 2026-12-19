@@ -89,9 +89,8 @@ version. Autostart is supported on Linux (systemd user unit), macOS
 ## Benchmarks & differences vs the TS fork
 
 Measured locally (Go vs TS/Bun, fresh config, loopback): cold start
-33ms vs 81ms, `--version` 21.6ms vs 50ms, 12.5MB single binary vs
-dist + ~103MB Bun runtime; TS currently wins idle RSS (40–42MB vs
-79–82MB) and `/v1/models` latency. Full table, method, and the
+79ms vs 169ms, `--version` 21.0ms vs 49.0ms, 12.5MB single binary vs
+dist + ~103MB Bun runtime; Go wins idle RSS after perf fix (27MB vs 53MB), `/v1/models` tied 0.41 vs 0.40ms. Full table, method, and the
 differences list (runtime, distribution, Termux CA/DoH, Zen wire
 parity, plugins off by default, known limits):
 [docs/benchmarks.md](docs/benchmarks.md). Rate-limit analyses:
