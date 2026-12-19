@@ -1,10 +1,10 @@
 module github.com/jamesandrs/bansos-router-go
 
-go 1.24
+go 1.25
 
 require (
 	github.com/andybalholm/brotli v1.1.1
-	github.com/klauspost/compress v1.18.0
+	github.com/klauspost/compress v1.21.0
 	github.com/refraction-networking/utls v1.8.2
 )
 
