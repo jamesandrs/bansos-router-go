@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 	"time"
@@ -169,6 +170,7 @@ func jsAdd(a, b jsonv.Value) jsonv.Value {
 
 // RateLimiter is the port of class `RateLimiter`.
 type RateLimiter struct {
+	mu   sync.Mutex
 	opts jsonv.Value
 	hits map[string][]jsonv.Value
 }
@@ -212,6 +214,8 @@ func (r *RateLimiter) recent(key string, windowStart float64) []jsonv.Value {
 
 // Check is the port of `RateLimiter.check`.
 func (r *RateLimiter) Check(key string, now jsonv.Value) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	limit, err := r.optField("limit")
 	if err != nil {
 		return false, err
@@ -237,6 +241,8 @@ func (r *RateLimiter) Check(key string, now jsonv.Value) (bool, error) {
 
 // RetryAfterMs is the port of `RateLimiter.retryAfterMs`.
 func (r *RateLimiter) RetryAfterMs(key string, now jsonv.Value) (float64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	limit, err := r.optField("limit")
 	if err != nil {
 		return 0, err

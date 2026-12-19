@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	utls "github.com/refraction-networking/utls"
 )
 
 // OrderedTransport is a raw HTTP/1.1 RoundTripper that writes the
@@ -142,14 +144,36 @@ func (t *OrderedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 			cfg.RootCAs = RootCAs()
 		}
 		cfg.NextProtos = []string{"http/1.1"}
-		applyBunTLSDefaults(cfg)
-		tlsConn := tls.Client(conn, cfg)
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
+		uconn := utls.UClient(conn, &utls.Config{
+			ServerName:         cfg.ServerName,
+			RootCAs:            cfg.RootCAs,
+			InsecureSkipVerify: cfg.InsecureSkipVerify,
+			NextProtos:         []string{"http/1.1"},
+			MinVersion:         utls.VersionTLS12,
+			// Session cache lets TLS1.2 tickets resume; TLS1.3
+			// PSK resumption is skipped (no psk extension in the
+			// Bun first-connection hello we replicate).
+			ClientSessionCache:                 zenUTLSSessionCache,
+			PreferSkipResumptionOnNilExtension: true,
+		}, utls.HelloCustom)
+		if err := uconn.ApplyPreset(bunHelloSpec(cfg.ServerName)); err != nil {
 			return fail(err)
 		}
-		state := tlsConn.ConnectionState()
-		tlsState = &state
-		conn = tlsConn
+		if err := uconn.HandshakeContext(ctx); err != nil {
+			return fail(err)
+		}
+		us := uconn.ConnectionState()
+		tlsState = &tls.ConnectionState{
+			Version:            us.Version,
+			HandshakeComplete:  us.HandshakeComplete,
+			DidResume:          us.DidResume,
+			CipherSuite:        us.CipherSuite,
+			NegotiatedProtocol: us.NegotiatedProtocol,
+			ServerName:         us.ServerName,
+			PeerCertificates:   us.PeerCertificates,
+			VerifiedChains:     us.VerifiedChains,
+		}
+		conn = uconn
 	}
 
 	if err := writeOrderedRequest(conn, req, contentLength, buffered); err != nil {
@@ -353,42 +377,78 @@ func flattenHeaders(header http.Header) map[string][]string {
 	return out
 }
 
-// zenSessionCache is shared so repeat zen connections offer
-// session_ticket/psk_modes like Bun (and may resume, as Bun does).
-var zenSessionCache = tls.NewLRUClientSessionCache(0)
+// zenUTLSSessionCache is shared so repeat zen connections may
+// resume TLS1.2 sessions like Bun.
+var zenUTLSSessionCache = utls.NewLRUClientSessionCache(0)
 
-// applyBunTLSDefaults aligns the ClientHello sets with Bun
-// (BoringSSL) where stdlib allows: Bun cipher set incl. RSA-kex
-// suites, groups X25519MLKEM768/x25519/P-256/P-384 (key shares
-// MLKEM+x25519), session cache for 0023/002d extensions.
-// Not fixable in stdlib: extension order, TLS1.3 cipher position
-// (Go appends 1301-1303 last, Bun first), sigalgs list/order,
-// sigalgs_cert extension (Go always sends, Bun never).
-func applyBunTLSDefaults(cfg *tls.Config) {
-	if cfg.CipherSuites == nil {
-		cfg.CipherSuites = []uint16{
-			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
-			tls.TLS_RSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_RSA_WITH_AES_128_CBC_SHA,
-			tls.TLS_RSA_WITH_AES_256_CBC_SHA,
-		}
+// bunHelloSpec is the exact Bun 1.4.4 (BoringSSL) ClientHello,
+// captured from bun fetch against a raw listener 2026-12-19:
+// ciphers TLS1.3 first then ECDHE/RSA incl. CBC, extensions
+// [sni] 0017 ff01 000a 000b 0023 0010 0005 000d 0012 0033 002d
+// 002b, groups 11ec/001d/0017/0018 with MLKEM768+x25519 key
+// shares, sigalgs as listed, ALPN http/1.1 only, no GREASE, no
+// sigalgs_cert. JA3 1523504b38f0fae0d881d4b6554aac1b (with SNI).
+func bunHelloSpec(serverName string) *utls.ClientHelloSpec {
+	exts := []utls.TLSExtension{}
+	if serverName != "" {
+		exts = append(exts, &utls.SNIExtension{ServerName: serverName})
 	}
-	if cfg.CurvePreferences == nil {
-		cfg.CurvePreferences = []tls.CurveID{
-			tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384,
-		}
-	}
-	if cfg.ClientSessionCache == nil {
-		cfg.ClientSessionCache = zenSessionCache
+	exts = append(exts,
+		&utls.ExtendedMasterSecretExtension{},
+		&utls.RenegotiationInfoExtension{Renegotiation: utls.RenegotiateOnceAsClient},
+		&utls.SupportedCurvesExtension{Curves: []utls.CurveID{
+			utls.X25519MLKEM768, utls.X25519, utls.CurveP256, utls.CurveP384,
+		}},
+		&utls.SupportedPointsExtension{SupportedPoints: []byte{0}},
+		&utls.SessionTicketExtension{},
+		&utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
+		&utls.StatusRequestExtension{},
+		&utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{
+			utls.ECDSAWithP256AndSHA256, // 0403
+			utls.PSSWithSHA256,          // 0804
+			utls.PKCS1WithSHA256,        // 0401
+			utls.ECDSAWithP384AndSHA384, // 0503
+			utls.PSSWithSHA384,          // 0805
+			utls.PKCS1WithSHA384,        // 0501
+			utls.PSSWithSHA512,          // 0806
+			utls.PKCS1WithSHA512,        // 0601
+			0x0807,                      // ed25519
+			0x0603,                      // ecdsa_secp521r1_sha512
+			utls.PKCS1WithSHA1,          // 0201
+		}},
+		&utls.SCTExtension{},
+		&utls.KeyShareExtension{KeyShares: []utls.KeyShare{
+			{Group: utls.X25519MLKEM768},
+			{Group: utls.X25519},
+		}},
+		&utls.PSKKeyExchangeModesExtension{Modes: []uint8{utls.PskModeDHE}},
+		&utls.SupportedVersionsExtension{Versions: []uint16{
+			utls.VersionTLS13, utls.VersionTLS12,
+		}},
+	)
+	return &utls.ClientHelloSpec{
+		TLSVersMin: utls.VersionTLS12,
+		TLSVersMax: utls.VersionTLS13,
+		CipherSuites: []uint16{
+			utls.TLS_AES_128_GCM_SHA256,
+			utls.TLS_AES_256_GCM_SHA384,
+			utls.TLS_CHACHA20_POLY1305_SHA256,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+			utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
+			utls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
+			utls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+			utls.TLS_RSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_RSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_RSA_WITH_AES_128_CBC_SHA,
+			utls.TLS_RSA_WITH_AES_256_CBC_SHA,
+		},
+		CompressionMethods: []byte{0},
+		Extensions:         exts,
 	}
 }

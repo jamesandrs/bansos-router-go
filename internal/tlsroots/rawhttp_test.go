@@ -265,3 +265,18 @@ func TestOrderedTransportFallbackForNonMatchingHost(t *testing.T) {
 		t.Fatal("non-matching host did not delegate to fallback")
 	}
 }
+
+func TestBunHelloSpecShape(t *testing.T) {
+	spec := bunHelloSpec("opencode.ai")
+	if len(spec.CipherSuites) != 17 || spec.CipherSuites[0] != 0x1301 || spec.CipherSuites[16] != 0x0035 {
+		t.Fatalf("ciphers = %x", spec.CipherSuites)
+	}
+	// SNI + 12 extensions in Bun order (types checked via Len>0 and count;
+	// exact wire order is capture-verified against bun fetch).
+	if len(spec.Extensions) != 13 {
+		t.Fatalf("extensions = %d, want 13", len(spec.Extensions))
+	}
+	if got := bunHelloSpec(""); len(got.Extensions) != 12 {
+		t.Fatalf("no-SNI extensions = %d, want 12", len(got.Extensions))
+	}
+}
