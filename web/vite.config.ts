@@ -20,7 +20,7 @@ export default defineConfig({
   build: {
     // embedded into the Go binary (internal/server/ui.go)
     outDir: path.resolve(__dirname, "../internal/server/ui-dist"),
-    emptyOutDir: true,
+    emptyOutDir: false,
   },
   server: {
     port: 5173,
