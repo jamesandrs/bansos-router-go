@@ -371,6 +371,7 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 
 	var frame strings.Builder
 	var buf string // bytes not yet terminated by '\n'
+	finished := false
 
 	// emitLine folds one complete line into the current frame.
 	// Returns true when reading should stop.
@@ -378,7 +379,11 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 		trimmed := strings.TrimRight(line, "\r")
 		if trimmed == "" {
 			if frame.Len() > 0 {
-				cont := fn(frame.String())
+				f := frame.String()
+				if strings.Contains(f, `"finish_reason":"`) || strings.Contains(f, `"finish_reason": "`) {
+					finished = true
+				}
+				cont := fn(f)
 				frame.Reset()
 				return !cont
 			}
@@ -409,6 +414,12 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 		if partialDone() {
 			idle = time.NewTimer(200 * time.Millisecond)
 			idleC = idle.C
+		} else if finished || strings.Contains(buf, `"finish_reason":"`) || strings.Contains(buf, `"finish_reason": "`) {
+			// Upstream sent finish_reason but no [DONE]/EOF and
+			// keeps connection open: end after brief idle
+			// (usage frame, if any, arrives immediately).
+			idle = time.NewTimer(1500 * time.Millisecond)
+			idleC = idle.C
 		}
 	}
 	defer func() {
@@ -420,10 +431,19 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 	for {
 		select {
 		case <-idleC:
-			// Unterminated [DONE] and stream idle: final frame.
-			frame.WriteString(strings.TrimRight(buf, "\r"))
-			frame.WriteString("\n")
-			fn(frame.String())
+			if partialDone() {
+				frame.WriteString(strings.TrimRight(buf, "\r"))
+				frame.WriteString("\n")
+				fn(frame.String())
+			} else {
+				if buf != "" {
+					frame.WriteString(strings.TrimRight(buf, "\r"))
+					frame.WriteString("\n")
+				}
+				if frame.Len() > 0 {
+					fn(frame.String())
+				}
+			}
 			return nil
 		case c := <-ch:
 			if len(c.data) > 0 {
