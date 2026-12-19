@@ -24,7 +24,15 @@ the cached model list faster. Go heap trace shows live heap growing to
 look (models.dev index / catalog parsing retention) before claiming a
 memory win.
 
-## Differences vs the original TS fork (jamesandrs/bansos-router)
+## Differences vs the original upstream (ihsan-ramadhan/bansos-router)
+
+The Go port also carries the jamesandrs fork improvements that
+upstream does not have: Kilo rate-limit survival (pacing, explicit
+`kiloModels`, optional `KILO_API_KEY`), retry/fallback settings,
+9router-style model combos with Combos-tab picker (min/min limits),
+six independently toggled/levelled token-saver plugins (RTK,
+Caveman, Ponytail, ADHD, Serena, Antislop), omp marketplace +
+max thinking effort. On top of that, Go-specific differences:
 
 Same config (`~/.bansos/config.json`), same routes, same dashboard,
 same omp plugin. Differences:

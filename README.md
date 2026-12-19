@@ -1,7 +1,7 @@
 # bansos-router-go
 
 Free, keyless coding models behind one local OpenAI/Anthropic-compatible
-endpoint — a Go port of [bansos-router](https://github.com/jamesandrs/bansos-router),
+endpoint — a Go port of [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) (via the jamesandrs fork improvements),
 shipping as a single static binary: **`bansos-go`**. No Node runtime needed,
 including on Termux (Android arm64).
 
