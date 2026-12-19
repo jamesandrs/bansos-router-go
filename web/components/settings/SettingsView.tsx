@@ -507,6 +507,17 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
                 <span className="block text-xs font-semibold text-white">{row.title}</span>
                 <span className="block text-[11px] text-[#9393a0] mt-0.5">{row.detail}</span>
               </span>
+              <div className="flex items-center gap-2 shrink-0">
+              <select
+                aria-label={`${row.title.split(" — ")[0]} level`}
+                value={plugins[row.key].level}
+                onChange={(e) => setPlugin(row.key, { level: (e.target as HTMLSelectElement).value as "lite" | "full" | "ultra" })}
+                className="min-h-9 bg-[#10121a] border border-[#1c1f2b] rounded-lg px-2 text-xs text-white cursor-pointer focus:outline-none focus:border-[#2563eb]"
+              >
+                <option value="lite">Lite</option>
+                <option value="full">Full</option>
+                <option value="ultra">Ultra</option>
+              </select>
               <button
                 type="button" role="switch" aria-checked={plugins[row.key].enabled} aria-labelledby={`${row.key}-label`}
                 onClick={() => setPlugin(row.key, { enabled: !plugins[row.key].enabled })}
@@ -514,20 +525,9 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
               >
                 <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg transition duration-200 ${plugins[row.key].enabled ? "translate-x-5" : "translate-x-0"}`} />
               </button>
+              </div>
             </div>
-            {plugins[row.key].enabled && (
-              <Field label={`${row.title.split(" — ")[0]} level`}>
-                <select
-                  value={plugins[row.key].level}
-                  onChange={(e) => setPlugin(row.key, { level: (e.target as HTMLSelectElement).value as "lite" | "full" | "ultra" })}
-                  className="w-full min-h-10.5 bg-[#0c0e14] border border-[#1c1f2b] rounded-lg px-3 text-xs text-white cursor-pointer focus:outline-none focus:border-[#2563eb]"
-                >
-                  <option value="lite">{row.levels[0]}</option>
-                  <option value="full">{row.levels[1]}</option>
-                  <option value="ultra">{row.levels[2]}</option>
-                </select>
-              </Field>
-            )}
+            <p className="text-[11px] text-[#71717a] px-1">{row.levels[["lite", "full", "ultra"].indexOf(plugins[row.key].level)]}</p>
           </div>
         ))}
       </div>
