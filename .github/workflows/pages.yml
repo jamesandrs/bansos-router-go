@@ -1,0 +1,67 @@
+# Deploy the installer landing page to GitHub Pages.
+#
+# Pages hosts only index.html + install.sh (a few KB). The Termux
+# package repository (indices + .deb/.pkg.tar.xz) and desktop
+# tarballs stay on GitHub Releases via releases/latest/download.
+# No scheduled upstream check: this repo is a port, releases are
+# tagged manually (release.yml); a tag push here only refreshes the
+# landing-page version.
+#
+# One-time setup: Settings -> Pages -> Build and deployment ->
+# Source: "GitHub Actions".
+name: Deploy installer to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - scripts/make-pages-index.sh
+      - .github/workflows/pages.yml
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Pages site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Stage site (landing page + installer only)
+        run: |
+          chmod +x scripts/make-pages-index.sh
+          version="$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo dev)"
+          mkdir -p site
+          cp install.sh site/install.sh
+          ./scripts/make-pages-index.sh site "$version"
+          ls -la site
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site/
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
