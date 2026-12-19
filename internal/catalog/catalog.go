@@ -6,6 +6,7 @@ package catalog
 
 import (
 	"context"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -249,6 +250,7 @@ func (c *Catalog) Refresh(ctx context.Context) Report {
 	c.mu.Unlock()
 
 	report := c.runRefresh(ctx)
+	debug.FreeOSMemory() // return catalog-parse heap (models.dev index) to OS
 
 	c.mu.Lock()
 	c.refreshReport = report
