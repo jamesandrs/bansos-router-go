@@ -79,14 +79,13 @@ same day completed multiple Zen chats (deepseek-v4.1-flash-free,
 1–9s, tokens recorded). Re-run on your own network for provider
 latency; daemon overhead is the table above.
 
-## Install & run: Go vs TS fork
+## Install & run: Go vs original repo
 
-TS fork (original docs): `npm i -g bansos-router` (Node >= 22.5),
+Original repo ihsan-ramadhan/bansos-router (its own docs): `npm i -g bansos-router` (Node >= 22.5),
 `bansos start --bg`, `bansos setup <harness>`. Zen free gate checks
-the client shape — the TS daemon passes when run under **Bun**
+the client shape — the original daemon passes when run under **Bun**
 (Bun TLS/header fingerprint); under plain Node it can be
-rate-limited where Bun is not, so Bun is effectively required for
-Zen on the TS version.
+rate-limited where Bun is not, so **Bun is required for Zen on the original repo** (install by npm per its docs, run with Bun).
 
 Go version: no Node/Bun/npm at runtime — Zen wire parity (Bun
 headers + uTLS ClientHello) is built into the binary.
