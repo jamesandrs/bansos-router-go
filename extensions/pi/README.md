@@ -1,6 +1,6 @@
 # pi-bansos-router
 
-Extension for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi) — and pi, whose extension format omp loads — connecting [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) free, keyless coding models via the local daemon.
+Extension for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi) — and [pi](https://github.com/earendil-works/pi), whose extension format omp loads — connecting [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) free, keyless coding models via the local daemon.
 
 ## Installation
 
@@ -8,20 +8,20 @@ oh-my-pi (omp):
 
 ```bash
 # from this repo's omp marketplace (no tarball extraction):
-omp plugin marketplace add jamesandrs/bansos-router
+omp plugin marketplace add jamesandrs/bansos-router-go
 omp plugin install pi-bansos-router@bansos
 # updates later:
 omp plugin marketplace update bansos
 omp plugin upgrade pi-bansos-router@bansos
 # or from a local checkout / release tarball:
-omp plugin install /path/to/bansos-router/extensions/pi
+omp plugin install /path/to/bansos-router-go/extensions/pi
 ```
 
 pi loads the same package:
 
 ```bash
 pi install npm:pi-bansos-router
-pi install /path/to/bansos-router/extensions/pi
+pi install /path/to/bansos-router-go/extensions/pi
 ```
 
 ## Features

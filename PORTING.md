@@ -1,9 +1,9 @@
-# bansos-router → Go port plan
+# [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) → Go port plan
 
 Goal: single static binary (`bansos-go`), no Node runtime on device, same config
 (`~/.bansos/config.json`), same HTTP surface, same dashboard, same omp plugin.
-Source of truth for behavior: jamesandrs/bansos-router @ v0.6.6 (TS, ~23k LOC
-incl. UI; ~13k LOC backend). Port method: go-anything, module by module,
+Source of truth for behavior: the jamesandrs fork of [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) @ v0.6.6 (TS, ~23k LOC
+incl. UI; ~13k LOC backend; fork since deleted, this repo is the line now). Port method: [go-anything](https://github.com/boracomet/go-anything), module by module,
 parity-tested against the TS implementation before each module is accepted.
 
 ## Stack
@@ -91,13 +91,13 @@ bansos-router-go/
    UI calls; embed Bun-built UI; verify every tab against Go daemon.
 7. **CLI completeness**: doctor, setup adapters, autostart, update check,
    stop --all scan.
-8. **Release + distribution** (all three channels, like omp-termux):
+8. **Release + distribution** (all three channels, like [omp-termux](https://github.com/jamesandrs/omp-termux)):
    - GoReleaser matrix incl. android/arm64, tag-triggered only.
    - **Installer**: `install.sh` one-liner (curl from GitHub Release,
      checksum-verified, installs `bansos-go` to `~/.local/bin` or Termux
      `$PREFIX/bin`); detects Termux vs desktop.
    - **Termux repository**: flat apt repo (and termux-pacman package) hosted
-     as release assets, same pattern as omp-termux — `.deb` with exact-size
+     as release assets, same pattern as [omp-termux](https://github.com/jamesandrs/omp-termux) — `.deb` with exact-size
      metadata, `Packages`/`Release` indices in the release, installer adds
      the source pointing at `releases/latest/download`. No gh-pages
      (100 MB git file limit).

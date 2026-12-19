@@ -17,13 +17,13 @@
 
 ## v0.1.0 — 2026-12-19
 
-First release. Go port of bansos-router (original:
-ihsan-ramadhan/bansos-router, via jamesandrs fork improvements),
+First release. Go port of [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) (original:
+[ihsan-ramadhan/bansos-router](https://github.com/ihsan-ramadhan/bansos-router), via jamesandrs fork improvements),
 binary `bansos-go`, single static binary, no Node/Bun runtime.
 
 - Providers: OpenCode Zen (native Bun wire parity, no Bun needed),
   Kilo, LLM7, OVHcloud, local OpenAI-compatible endpoints.
-- Retry/fallback settings, 9router-style model combos with
+- Retry/fallback settings, [9router](https://github.com/decolua/9router)-style model combos with
   cross-provider picker, six independently toggled/levelled
   token-saver plugins (off by default).
 - Dashboard embedded via go:embed (Preact, built with Bun).

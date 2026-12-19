@@ -1,6 +1,6 @@
 # Kilo Gateway rate limiting — analysis
 
-From Kilo-Org/kilocode docs (`packages/kilo-docs/pages/gateway/`)
+From [Kilo-Org/kilocode](https://github.com/Kilo-Org/kilocode) docs (`packages/kilo-docs/pages/gateway/`)
 and observed behavior of `https://api.kilo.ai/api/openrouter/chat/completions`
 (2026-12-18/19). Unlike Zen there is no client-shape/fingerprint gate:
 any OpenAI-compatible client works. Limiting is identity + quota.

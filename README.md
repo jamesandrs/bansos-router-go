@@ -11,7 +11,7 @@ shipping as a single static binary: **`bansos-go`**. No Node runtime needed,
 including on Termux (Android arm64).
 
 > **Status: v0.1.0 released, device-tested on Termux.** All bridgeable
-> modules were ported with go-anything (record/diff/fuzz/gate against
+> modules were ported with [go-anything](https://github.com/boracomet/go-anything) (record/diff/fuzz/gate against
 > the TS original — see [docs/go-anything/](docs/go-anything/)).
 > Releases ship GoReleaser archives + checksums and Termux
 > .deb/.pkg.tar.xz with flat apt/pacman repo indices as release assets.
@@ -19,7 +19,7 @@ including on Termux (Android arm64).
 ## What it does
 
 `bansos-go` runs a local daemon (default `127.0.0.1:17070`) that routes
-chat requests across free model providers — OpenCode Zen, Kilo, LLM7,
+chat requests across free model providers — [OpenCode](https://github.com/anomalyco/opencode) Zen, [Kilo](https://github.com/Kilo-Org/kilocode), LLM7,
 OVHcloud, and local OpenAI-compatible endpoints — with automatic retry and
 fallback when a provider rate-limits or goes down. Point any
 OpenAI/Anthropic-compatible harness at it:
@@ -42,11 +42,11 @@ before the port:
   and `unavailable_model` failing over instead of dead-ending.
 - **Retry & fallback settings** — max retries before fallback and max retry
   timeout, live-applied from the dashboard.
-- **Model combos** (9router-style) — named, ordered fallback lists requested
+- **Model combos** ([9router](https://github.com/decolua/9router)-style) — named, ordered fallback lists requested
   as `combo/<name>`, edited in a dedicated Combos tab with a cross-provider
   model picker (search, provider filters, reorder). Combo limits follow the
-  smallest member's context/output, like upstream 9router.
-- **Token-saver plugins** (9router-style) — RTK tool-result compression,
+  smallest member's context/output, like upstream [9router](https://github.com/decolua/9router).
+- **Token-saver plugins** ([9router](https://github.com/decolua/9router)-style) — RTK tool-result compression,
   Caveman, Ponytail, I-have-ADHD, Serena steering, and Antislop. Every
   plugin toggles and levels (lite/full/ultra) independently and stacks;
   per-request opt-out via `x-bansos-plugins: off`.
@@ -111,9 +111,9 @@ go test ./...
 bun install && bun run build:ui   # dashboard (Bun, not npm)
 ```
 
-Porting is done module by module with go-anything, parity-tested against
+Porting is done module by module with [go-anything](https://github.com/boracomet/go-anything), parity-tested against
 the TS implementation. See [PORTING.md](PORTING.md).
 
 ## License
 
-[GPL-3.0-only](LICENSE), same as the original bansos-router.
+[GPL-3.0-only](LICENSE), same as the original [bansos-router](https://github.com/ihsan-ramadhan/bansos-router).

@@ -1,4 +1,4 @@
-# Benchmarks — bansos-router-go vs original bansos-router (npm + Bun)
+# Benchmarks — bansos-router-go vs original [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) (npm + Bun)
 
 Measured 2026-12-19 on Muse's local machine, re-run and verified
 in-session. Go: released v0.1.0 binary via install.sh. Original:
@@ -21,12 +21,12 @@ the cached model list faster. Go heap trace shows live heap growing to
 look (models.dev index / catalog parsing retention) before claiming a
 memory win.
 
-## Differences vs the original upstream (ihsan-ramadhan/bansos-router)
+## Differences vs the original upstream ([ihsan-ramadhan/bansos-router](https://github.com/ihsan-ramadhan/bansos-router))
 
 The Go port also carries the jamesandrs fork improvements that
 upstream does not have: Kilo rate-limit survival (pacing, explicit
 `kiloModels`, optional `KILO_API_KEY`), retry/fallback settings,
-9router-style model combos with Combos-tab picker (min/min limits),
+[9router](https://github.com/decolua/9router)-style model combos with Combos-tab picker (min/min limits),
 six independently toggled/levelled token-saver plugins (RTK,
 Caveman, Ponytail, ADHD, Serena, Antislop), omp marketplace +
 max thinking effort. On top of that, Go-specific differences:
@@ -78,7 +78,7 @@ latency; daemon overhead is the table above.
 
 ## Install & run: Go vs original repo
 
-Original repo ihsan-ramadhan/bansos-router (its own docs): `npm i -g bansos-router` (Node >= 22.5),
+Original repo [ihsan-ramadhan/bansos-router](https://github.com/ihsan-ramadhan/bansos-router) (its own docs): `npm i -g bansos-router` (Node >= 22.5),
 `bansos start --bg`, `bansos setup <harness>`. Zen free gate checks
 the client shape — the original daemon passes when run under **Bun**
 (Bun TLS/header fingerprint); under plain Node it can be

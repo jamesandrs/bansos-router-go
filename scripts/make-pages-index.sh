@@ -34,7 +34,7 @@ cat > "$site_dir/index.html" <<EOF
 </head>
 <body>
 <h1>bansos-router-go</h1>
-<p>Go port of bansos-router — single static binary <code>bansos-go</code>,
+<p>Go port of <a href="https://github.com/ihsan-ramadhan/bansos-router">bansos-router</a> — single static binary <code>bansos-go</code>,
 embedded dashboard, no Node/Bun runtime. Desktop (linux/darwin/windows)
 and Termux (Android arm64). Current release:
 <strong>v${version}</strong>.</p>
@@ -51,7 +51,7 @@ deb [trusted=yes arch=aarch64] https://github.com/jamesandrs/bansos-router-go/re
 [bansos-router-go]
 SigLevel = Optional TrustAll
 Server = https://github.com/jamesandrs/bansos-router-go/releases/latest/download</pre>
-<p>oh-my-pi plugin:</p>
+<p><a href="https://github.com/can1357/oh-my-pi">oh-my-pi</a> plugin:</p>
 <pre>omp plugin marketplace add jamesandrs/bansos-router-go
 omp plugin install pi-bansos-router@bansos</pre>
 <p>Source and releases:

@@ -1,6 +1,6 @@
 # OpenCode Zen free-tier rate limiting — analysis
 
-How the Zen free gate works, from anomalyco/opencode source
+How the Zen free gate works, from [anomalyco/opencode](https://github.com/anomalyco/opencode) source
 (`packages/core/src/session/model-request.ts`, `packages/ai/src/route/framing.ts`)
 and observed behavior of `https://opencode.ai/inference/openai/v1/chat/completions`
 (2026-12-19). The gate is server-side; the client only shapes requests.
