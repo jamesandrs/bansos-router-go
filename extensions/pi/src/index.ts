@@ -182,7 +182,7 @@ export default async function (pi: ExtensionAPI) {
   pi.registerProvider("bansosr", {
     baseUrl: baseUrl(registeredEndpoint),
     apiKey: "bansos",
-    api: "openai-completions",
+    api: "openai-responses",
     models: models.map(toProviderModel),
   });
 
