@@ -414,7 +414,7 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 		if partialDone() {
 			idle = time.NewTimer(200 * time.Millisecond)
 			idleC = idle.C
-		} else if finished || strings.Contains(buf, `"finish_reason":"`) || strings.Contains(buf, `"finish_reason": "`) || frame.Len() > 0 || buf != "" {
+		} else if finished || strings.Contains(buf, `"finish_reason":"`) || strings.Contains(buf, `"finish_reason": "`) {
 			// Upstream sent finish_reason but no [DONE]/EOF and
 			// keeps connection open: end after brief idle
 			// (usage frame, if any, arrives immediately).
