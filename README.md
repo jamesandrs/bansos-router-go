@@ -105,10 +105,14 @@ parity, plugins off by default, known limits):
 
 ## Development
 
+Needs Go (version in `go.mod`) and Bun (dashboard/plugin tooling;
+Bun only, no npm). Full guide: `CONTRIBUTING.md`.
+
 ```sh
-go build ./cmd/bansos-go
-go test ./...
-bun install && bun run build:ui   # dashboard (Bun, not npm)
+bun run build:ui                  # dashboard -> internal/server/ui-dist (committed)
+gofmt -l cmd internal             # must print nothing
+go vet ./... && go test ./...
+go build -o bansos-go ./cmd/bansos-go
 ```
 
 Porting is done module by module with [go-anything](https://github.com/boracomet/go-anything), parity-tested against
