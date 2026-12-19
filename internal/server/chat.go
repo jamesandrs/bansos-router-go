@@ -797,6 +797,17 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		for k, v := range currentUp.RequestHeaders(&current, r.Header) {
 			headers.Set(k, v)
 		}
+		if currentUp.ID() == "zen" {
+			// Node fetch sends lowercase header names + accept headers;
+			// Go canonicalizes (X-Opencode-Session) and sends neither.
+			lower := http.Header{}
+			for k, vs := range headers {
+				lower[strings.ToLower(k)] = vs
+			}
+			lower["accept"] = []string{"*/*"}
+			lower["accept-encoding"] = []string{"gzip, deflate"}
+			headers = lower
+		}
 		responsesWire := current.WireAPI == "responses" && currentUp.ResponsesURL() != ""
 		outURL := currentUp.ChatURL()
 		if responsesWire {

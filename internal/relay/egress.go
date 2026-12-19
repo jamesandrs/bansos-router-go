@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/url"
@@ -73,7 +74,17 @@ func do(client Doer, ctx context.Context, method, rawURL string, headers http.He
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return client.Do(req)
+	res, err := client.Do(req)
+	if err == nil && res != nil && strings.Contains(res.Header.Get("Content-Encoding"), "gzip") && !res.Uncompressed {
+		if gz, gerr := gzip.NewReader(res.Body); gerr == nil {
+			res.Body = gz
+			res.Header.Del("Content-Encoding")
+			res.Header.Del("Content-Length")
+			res.ContentLength = -1
+			res.Uncompressed = true
+		}
+	}
+	return res, err
 }
 
 // Fetch is relayFetch (src/relay/egress.ts): direct when the relay is
