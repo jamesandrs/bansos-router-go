@@ -528,10 +528,11 @@ func peekStreamError(res *http.Response) (*http.Response, string) {
 		return res, ""
 	}
 	ch := make(chan chunkMsg, 4)
+	origBody := res.Body
 	go func() {
 		buf := make([]byte, 8192)
 		for {
-			n, err := res.Body.Read(buf)
+			n, err := origBody.Read(buf)
 			if n > 0 {
 				ch <- chunkMsg{data: append([]byte{}, buf[:n]...)}
 			}
@@ -601,7 +602,7 @@ scan:
 	if pending != nil {
 		rest.err = pending.err
 	}
-	res.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(taken), rest), closer: res.Body}
+	res.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(taken), rest), closer: origBody}
 	return res, ""
 }
 
@@ -928,7 +929,7 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 				lower[strings.ToLower(k)] = vs
 			}
 			lower["accept"] = []string{"*/*"}
-			lower["accept-encoding"] = []string{"gzip, deflate, br, zstd"}
+			lower["accept-encoding"] = []string{"gzip, deflate"}
 			headers = lower
 		}
 		responsesWire := current.WireAPI == "responses" && currentUp.ResponsesURL() != ""

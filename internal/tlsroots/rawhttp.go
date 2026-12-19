@@ -331,7 +331,7 @@ func writeOrderedRequest(conn net.Conn, req *http.Request, contentLength int64, 
 	if err := writeHeader("Host", host); err != nil {
 		return err
 	}
-	acceptEncoding := "gzip, deflate, br, zstd"
+	acceptEncoding := "gzip, deflate"
 	if values := headers["accept-encoding"]; len(values) > 0 {
 		acceptEncoding = values[0]
 	}
