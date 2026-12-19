@@ -1118,7 +1118,7 @@ func (u *zenUpstream) FetchCatalog(ctx context.Context) ([]ModelDef, bool) {
 
 // UA of the real opencode CLI: opencode/<channel>/<version>/<name>.
 const (
-	openCodeUAFallback = "latest/2.1.3/cli"
+	openCodeUAFallback = "latest/2.6.3/cli"
 	openCodeUAEnv      = "BANSOS_OPENCODE_UA"
 	base62             = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 )
@@ -1933,4 +1933,19 @@ func (u *zenUpstream) RetryShape(body map[string]any, m ModelDef) map[string]any
 	out := cloneMap(body)
 	out["tools"] = fingerprint
 	return out
+}
+
+// RotateZenIdentity mints a fresh session/project identity and saves it.
+// The free-tier gate keys quota to IP + session identity; a burned
+// identity 429s with FreeUsageLimitError even on an unused IP.
+func RotateZenIdentity() {
+	saveZenIdentity(zenIdentity{Session: generateSessionID(), Project: randomHex(20)})
+	zenIdentityMu.Lock()
+	lastIdentityCheck = time.Now()
+	zenIdentityMu.Unlock()
+}
+
+// FreshZenHeaders rebuilds opencode headers after identity rotation.
+func FreshZenHeaders() map[string]string {
+	return opencodeHeaders(nil, false)
 }

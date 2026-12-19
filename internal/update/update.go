@@ -5,6 +5,7 @@
 package update
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -435,7 +436,7 @@ func fetchJSON(rawURL string, timeout time.Duration) (ok bool, body jsonv.Value,
 	}
 	client := &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{Proxy: nil, DialContext: tlsroots.DialContext}, // Node fetch ignores proxy env
+		Transport: &http.Transport{Proxy: nil, DialContext: tlsroots.DialContext, TLSClientConfig: &tls.Config{RootCAs: tlsroots.RootCAs()}, ForceAttemptHTTP2: true}, // Node fetch ignores proxy env
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 20 {
 				return errors.New("too many redirects")

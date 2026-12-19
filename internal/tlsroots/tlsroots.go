@@ -23,6 +23,11 @@ import (
 
 var rootPool *x509.CertPool
 
+// RootCAs returns the loaded CA pool, or nil when no bundle was
+// found (callers then get Go system roots). For custom transports
+// that would otherwise bypass Install.
+func RootCAs() *x509.CertPool { return rootPool }
+
 func candidateFiles() []string {
 	files := []string{}
 	if f := os.Getenv("SSL_CERT_FILE"); f != "" {
@@ -56,7 +61,7 @@ func Install() {
 		}
 	}
 	// Android system store: directory of hashed PEM files.
-	for _, dir := range []string{"/system/etc/security/cacerts", os.Getenv("SSL_CERT_DIR")} {
+	for _, dir := range []string{"/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts", os.Getenv("SSL_CERT_DIR")} {
 		if dir == "" {
 			continue
 		}
@@ -75,7 +80,9 @@ func Install() {
 		return
 	}
 	clone := transport.Clone()
-	rootPool = pool
+	if loaded {
+		rootPool = pool
+	}
 	clone.DialContext = DialContext
 	if loaded {
 		if clone.TLSClientConfig == nil {
@@ -101,18 +108,26 @@ func isTermux() bool {
 	return err == nil
 }
 
-var dnsCache sync.Map // host -> []net.IP
+type dnsEntry struct {
+	ips     []net.IP
+	expires time.Time
+}
+
+var dnsCache sync.Map // host -> dnsEntry
 
 // resolveDoH queries DNS-over-HTTPS by IP (no DNS needed for the
 // resolver itself), Cloudflare then Google.
 func resolveDoH(ctx context.Context, host string) []net.IP {
 	if cached, ok := dnsCache.Load(host); ok {
-		return cached.([]net.IP)
+		if e := cached.(dnsEntry); time.Now().Before(e.expires) {
+			return e.ips
+		}
+		dnsCache.Delete(host)
 	}
 	endpoints := []struct{ ip, name, path string }{
 		{"1.1.1.1", "cloudflare-dns.com", "/dns-query"},
 		{"8.8.8.8", "dns.google", "/resolve"},
-		{"9.9.9.9", "dns.quad9.net", "/dns-query"},
+		{"223.5.5.5", "dns.alidns.com", "/resolve"}, // Quad9 is RFC8484-only, no JSON API
 		{"94.140.14.14", "dns.adguard-dns.com", "/resolve"},
 	}
 	for _, ep := range endpoints {
@@ -138,6 +153,9 @@ func resolveDoH(ctx context.Context, host string) []net.IP {
 			}
 			data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 			_ = res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				continue
+			}
 			var body struct {
 				Answer []struct {
 					Type int    `json:"type"`
@@ -154,7 +172,7 @@ func resolveDoH(ctx context.Context, host string) []net.IP {
 				}
 			}
 			if len(ips) > 0 {
-				dnsCache.Store(host, ips)
+				dnsCache.Store(host, dnsEntry{ips: ips, expires: time.Now().Add(5 * time.Minute)})
 				return ips
 			}
 		}

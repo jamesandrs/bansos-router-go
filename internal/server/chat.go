@@ -860,7 +860,22 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 			rest, _ := io.ReadAll(upRes.Body)
 			_ = upRes.Body.Close()
 			upRes.Body = io.NopCloser(bytes.NewReader(append(peek, rest...)))
-			if gateToolsetRE.Match(peek) {
+			if gateToolsetRE.Match(peek) && currentUp.ID() == "zen" {
+				// free-tier gate: rotate session identity, resend shaped
+				upstreams.RotateZenIdentity()
+				for k, v := range upstreams.FreshZenHeaders() {
+					headers.Set(k, v)
+				}
+				shaped := currentUp.RetryShape(transformed, current)
+				if shaped == nil {
+					shaped = transformed
+				}
+				s.logWarn("zen free-usage limit, rotated identity and retrying",
+					map[string]any{"model": current.ID, "upstream": currentUp.ID(), "status": 429})
+				if res2, err2 := send(outURL, headers, encode(shaped)); err2 == nil {
+					upRes = res2
+				}
+			} else if gateToolsetRE.Match(peek) {
 				if shaped := currentUp.RetryShape(transformed, current); shaped != nil {
 					s.logWarn("upstream rejected the tool set, retrying with its own vocabulary",
 						map[string]any{"model": current.ID, "upstream": currentUp.ID(), "status": 429})
