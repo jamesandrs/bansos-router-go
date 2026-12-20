@@ -3,7 +3,8 @@
 This repo is the Go port of
 [bansos-router](https://github.com/ihsan-ramadhan/bansos-router): a
 single static binary (`bansos-go`, `cmd/bansos-go`), the existing
-Preact dashboard built with Bun and embedded via `go:embed`, and the
+Preact dashboard built with Vite+ (`vp`, Bun runtime/pm) and embedded
+via `go:embed`, and the
 omp plugin in `extensions/pi/` (TypeScript, shipped through the omp
 marketplace in `.omp-plugin/`). Unlike the Termux overlay repos, the
 source being developed lives here.
@@ -17,7 +18,7 @@ source being developed lives here.
 ## Development loop
 
 ```bash
-# Dashboard first if you touched web/ (output is committed, see below):
+# Dashboard first if you touched web/ (output is gitignored, see below):
 bun run build:ui        # cd web && bun install && bun run build
 
 gofmt -l cmd internal   # must print nothing
@@ -32,7 +33,8 @@ and `bun run vet` mirror the Go commands.
 
 Layout: `cmd/bansos-go` (entry point), `internal/` (daemon: routing,
 relay, protocols, plugins, server, config, …), `web/` (dashboard
-source), `internal/server/ui-dist/` (built dashboard, embedded),
+source), `internal/server/ui-dist/` (dashboard build output, embedded,
+not committed),
 `extensions/pi/` (omp plugin), `scripts/` (Termux packaging + repo
 indices), `docs/go-anything/` (port records).
 
@@ -41,10 +43,12 @@ indices), `docs/go-anything/` (port records).
 - Build with `bun run build:ui` from the repo root (it installs and
   builds inside `web/`). Do not run a bare `bun install` at the root
   expecting the dashboard deps — they live in `web/package.json`.
-- The build output `internal/server/ui-dist/` **is committed**, so
-  `go build` works without Bun. If you change `web/`, rebuild and
-  commit the regenerated `ui-dist/` in the same change; CI rebuilds it
-  before compiling releases and will otherwise ship stale UI.
+- The build output `internal/server/ui-dist/` is **not committed**
+  (only `.gitkeep`, so the `go:embed` compiles). CI and release
+  workflows build the dashboard on demand before vet/test/GoReleaser.
+  Locally, run `bun run build:ui` before `go build`/`go test` for a
+  working dashboard; plain `go build` still compiles and serves a
+  placeholder page. Never commit `ui-dist/` output.
 
 ## omp plugin (extensions/pi/)
 

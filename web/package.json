@@ -3,10 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "bansos-router dashboard (Preact), built with Bun and embedded into bansos-go via go:embed. No npm.",
+  "description": "bansos-router dashboard (Preact), built with Vite+ (vp) under the Bun runtime, Bun as package manager, embedded into bansos-go via go:embed.",
   "scripts": {
-    "build": "vite build",
-    "dev": "vite"
+    "build": "bunx --bun vp build && touch ../internal/server/ui-dist/.gitkeep",
+    "dev": "bunx --bun vp dev"
   },
   "dependencies": {
     "lucide-preact": "^1.33.0",
@@ -16,6 +16,9 @@
     "@preact/preset-vite": "^2.10.6",
     "@tailwindcss/vite": "^4.3.3",
     "tailwindcss": "^4.3.3",
-    "vite": "^8.2.2"
+    "vite-plus": "^1.11.1"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001"
   }
 }

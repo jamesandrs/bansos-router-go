@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
+import type { ComponentType } from "preact";
 import type { NavTab } from "./components/common/AppHeader";
 import { AppHeader } from "./components/common/AppHeader";
 import { AppSidebar } from "./components/common/AppSidebar";
@@ -6,15 +7,47 @@ import { MobileBottomNav } from "./components/common/MobileBottomNav";
 import { OfflineBanner } from "./components/common/OfflineBanner";
 import { MetricCards } from "./components/common/MetricCards";
 import { ModelCatalog } from "./components/models/ModelCatalog";
-import { CombosView } from "./components/combos/CombosView";
-import { AgentSetup } from "./components/agent/AgentSetup";
-import { RelayManager } from "./components/relay/RelayManager";
-import { Playground } from "./components/playground/Playground";
-import { ActivityView } from "./components/activity/ActivityView";
-import { LogsView } from "./components/logs/LogsView";
-import { SettingsView } from "./components/settings/SettingsView";
 import { useDaemonStatus } from "./hooks/useDaemonStatus";
 import { usePing } from "./hooks/usePing";
+
+// Tab views other than the default models catalog load as separate chunks
+// on first open, so the initial bundle carries only the shell + catalog.
+// Once loaded a view stays mounted (hidden tabs keep their state, as
+// before); the chunk fetch is same-origin from the embedded UI.
+function lazyView<P extends object>(loader: () => Promise<ComponentType<P>>) {
+  let Comp: ComponentType<P> | null = null;
+  let pending: Promise<void> | null = null;
+  return function LazyView(props: P & { active: boolean }) {
+    const [, setTick] = useState(0);
+    const { active } = props;
+    useEffect(() => {
+      if (!active || Comp) return;
+      pending ??= loader().then((c) => {
+        Comp = c;
+      });
+      let live = true;
+      void pending.then(() => {
+        if (live) setTick((t) => t + 1);
+      });
+      return () => {
+        live = false;
+      };
+    }, [active]);
+    if (!Comp) {
+      return active ? <div className="py-10 text-center text-sm text-[#71717a]">Loading…</div> : null;
+    }
+    // active stays in props: views that poll/fetch on tab-open read it
+    return <Comp {...(props as P)} />;
+  };
+}
+
+const CombosView = lazyView(() => import("./components/combos/CombosView").then((m) => m.CombosView));
+const AgentSetup = lazyView(() => import("./components/agent/AgentSetup").then((m) => m.AgentSetup));
+const RelayManager = lazyView(() => import("./components/relay/RelayManager").then((m) => m.RelayManager));
+const Playground = lazyView(() => import("./components/playground/Playground").then((m) => m.Playground));
+const ActivityView = lazyView(() => import("./components/activity/ActivityView").then((m) => m.ActivityView));
+const LogsView = lazyView(() => import("./components/logs/LogsView").then((m) => m.LogsView));
+const SettingsView = lazyView(() => import("./components/settings/SettingsView").then((m) => m.SettingsView));
 
 const NAV_TABS: readonly NavTab[] = ["models", "combos", "agent", "relay", "playground", "activity", "logs", "settings"];
 
@@ -251,6 +284,7 @@ export function App() {
         {/* Tab 2: Agent Setup */}
         <div className={activeTab === "agent" ? "block" : "hidden"}>
           <AgentSetup
+            active={activeTab === "agent"}
             models={usableModels}
             daemonPort={daemonPort}
             onCatalogStale={() => void loadStatus()}
@@ -260,6 +294,7 @@ export function App() {
         {/* Tab 3: Relay Proxy */}
         <div className={activeTab === "relay" ? "block" : "hidden"}>
           <RelayManager
+            active={activeTab === "relay"}
             daemonPort={daemonPort}
             onStateChange={loadStatus}
           />
@@ -268,6 +303,7 @@ export function App() {
         {/* Tab 4: Playground */}
         <div className={activeTab === "playground" ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
           <Playground
+            active={activeTab === "playground"}
             models={usableModels}
             daemonPort={daemonPort}
           />
@@ -275,7 +311,7 @@ export function App() {
 
         {/* Tab 5: Activity & Usage */}
         <div className={activeTab === "activity" ? "block" : "hidden"}>
-          <ActivityView />
+          <ActivityView active={activeTab === "activity"} />
         </div>
 
         <div className={activeTab === "logs" ? "flex-1 min-h-0 flex flex-col" : "hidden"}>

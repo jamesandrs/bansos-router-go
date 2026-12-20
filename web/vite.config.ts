@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vite-plus";
 import preact from "@preact/preset-vite";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
@@ -18,9 +18,14 @@ export default defineConfig({
   root: __dirname,
   publicDir: path.resolve(__dirname, "public"),
   build: {
-    // embedded into the Go binary (internal/server/ui.go)
+    // embedded into the Go binary (internal/server/ui.go); build output
+    // is gitignored and compiled on demand by CI/release workflows
     outDir: path.resolve(__dirname, "../internal/server/ui-dist"),
-    emptyOutDir: false,
+    emptyOutDir: true,
+    minify: "oxc",
+    cssMinify: "lightningcss",
+    modulePreload: { polyfill: false },
+    reportCompressedSize: false,
   },
   server: {
     port: 5173,

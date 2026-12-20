@@ -16,6 +16,18 @@
   older daemons/extensions do not answer the new routes.
 - Dashboard bundle rebuilt; five stale hashed bundles removed from the
   embedded UI.
+- Dashboard build optimized: tab views lazy-load as separate chunks
+  (initial JS 260 kB -> 88 kB), oxc/lightningcss minify pinned, no
+  modulepreload polyfill, `emptyOutDir` so stale chunks cannot
+  accumulate. The daemon serves precompressed brotli/gzip UI assets
+  (initial JS+CSS ~338 kB raw -> ~38 kB brotli on the wire) with ETag
+  revalidation for index.html.
+- `internal/server/ui-dist/` is no longer committed: CI and release
+  workflows already build the dashboard on demand before
+  vet/test/GoReleaser. Plain `go build` serves a placeholder page.
+- Dashboard toolchain switched from Vite to Vite+ (`vp build`/`vp dev`,
+  `vite` aliased to `@voidzero-dev/vite-plus-core`) running under the
+  Bun runtime (`bunx --bun vp ...`); Bun remains the package manager.
 
 - CI/release workflow overhaul: least-privilege permissions,
   concurrency control, actions pinned to commit SHAs with Dependabot

@@ -2,8 +2,10 @@
 
 Go port of [bansos-router](https://github.com/ihsan-ramadhan/bansos-router):
 single static binary `bansos-go` (`cmd/bansos-go`, `internal/`), Preact
-dashboard in `web/` built with Bun into `internal/server/ui-dist/`
-(committed, embedded via `go:embed`), omp plugin in `extensions/pi/`
+dashboard in `web/` built with Vite+ (`vp`, Bun runtime/pm) into
+`internal/server/ui-dist/`
+(not committed, embedded via `go:embed`; workflows build it on demand),
+omp plugin in `extensions/pi/`
 (marketplace in `.omp-plugin/`). Full guide: `CONTRIBUTING.md`;
 port records: `PORTING.md` + `docs/go-anything/`.
 
@@ -13,10 +15,14 @@ port records: `PORTING.md` + `docs/go-anything/`.
   `go vet ./...`, `go test ./...`. CI (push/PR, docs-only skipped)
   confirms, it does not debug. No `actions/cache` storage (setup-go
   cache off); CI failures never open issues.
-- **Bun only, no npm** for JS tooling. Dashboard: `bun run build:ui`
+- **Bun only, no npm** for JS tooling; dashboard builds with Vite+
+  (`vp`) under the Bun runtime (`bunx --bun vp build`). Dashboard:
+  `bun run build:ui`
   from repo root (deps live in `web/package.json`; a bare root
-  `bun install` does not install them). Rebuild + commit
-  `internal/server/ui-dist/` with any `web/` change.
+  `bun install` does not install them). `internal/server/ui-dist/` is
+  build output, never committed (only `.gitkeep`); CI/release workflows
+  build it on demand. Run `build:ui` locally before `go test` so the
+  UI compression tests exercise a real bundle.
 - **Harness is oh-my-pi (`omp`), not pi.** The extension stays named
   `pi-bansos-router` because omp loads pi-format extensions, installed
   via `omp plugin install`. Verify plugin behavior against omp, not pi
@@ -43,7 +49,7 @@ port records: `PORTING.md` + `docs/go-anything/`.
 ## Commands
 
 ```bash
-bun run build:ui        # dashboard (only when web/ changed)
+bun run build:ui        # dashboard -> ui-dist (gitignored, workflows build it too)
 gofmt -l cmd internal   # must print nothing
 go vet ./... && go test ./...
 go build -o bansos-go ./cmd/bansos-go

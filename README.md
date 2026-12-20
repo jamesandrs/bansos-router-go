@@ -61,8 +61,9 @@ before the port:
 
 - **Go** (stdlib `net/http`, `encoding/json`, `go:embed`), `CGO_ENABLED=0`
   static binary for linux/darwin/windows + android/arm64.
-- **Dashboard**: existing Preact UI, built with **Bun** (package manager and
-  script runner — no npm) and embedded into the binary.
+- **Dashboard**: existing Preact UI, built with **Vite+** (`vp`) running
+  under the **Bun** runtime (Bun is also the package manager — no npm)
+  and embedded into the binary.
 - **omp plugin**: stays TypeScript; omp loads it directly via marketplace.
 - **Releases**: GoReleaser on version tags only.
 
@@ -176,7 +177,7 @@ Needs Go (version in `go.mod`) and Bun (dashboard/plugin tooling;
 Bun only, no npm). Full guide: `CONTRIBUTING.md`.
 
 ```sh
-bun run build:ui                  # dashboard -> internal/server/ui-dist (committed)
+bun run build:ui                  # dashboard -> internal/server/ui-dist (gitignored; workflows build it on demand)
 gofmt -l cmd internal             # must print nothing
 go vet ./... && go test ./...
 go build -o bansos-go ./cmd/bansos-go
