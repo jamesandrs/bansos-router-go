@@ -7,7 +7,7 @@ builds:
     main: ./cmd/bansos-go
     binary: bansos-go
     env: [CGO_ENABLED=0]
-    flags: [-trimpath]
+    flags: [-trimpath, -buildvcs=false]
     goos: [linux, darwin, windows, android]
     goarch: [amd64, arm64]
     ignore:
