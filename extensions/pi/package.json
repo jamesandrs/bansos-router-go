@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "bun build src/index.ts --minify --target=node --format=esm --outfile=dist/index.js --external @earendil-works/pi-coding-agent --external @earendil-works/pi-tui --external @earendil-works/pi-ai",
-    "typecheck": "bunx --bun tsc --noEmit",
+    "typecheck": "bun check",
     "prepack": "bun run build"
   },
   "keywords": [
@@ -25,7 +25,6 @@
     "package.json"
   ],
   "devDependencies": {
-    "typescript": "^7.0.2",
     "@types/node": "^26.4.1",
     "@earendil-works/pi-coding-agent": "^1.0.1"
   },
