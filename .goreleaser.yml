@@ -39,9 +39,32 @@ release:
   footer: |
     ## Install
 
+    ### Installation script (recommended)
+
+    Desktop + Termux (auto-detects; Termux registers the flat
+    apt/pacman repo):
+
     ```sh
-    # desktop + Termux (auto-detects; Termux registers the flat apt/pacman repo)
-    curl -fsSL https://raw.githubusercontent.com/jamesandrs/bansos-router-go/main/install.sh | sh
+    curl -fsSL https://jamesandrs.github.io/bansos-router-go/install.sh | sh
+    ```
+
+    ### omp plugin ([oh-my-pi](https://github.com/can1357/oh-my-pi))
+
+    ```sh
+    omp plugin marketplace add jamesandrs/bansos-router-go
+    omp plugin install pi-bansos-router@bansos
+    ```
+
+    ### Upgrade — apt (Termux)
+
+    ```sh
+    apt upgrade bansos-go
+    ```
+
+    ### Upgrade — termux-pacman
+
+    ```sh
+    pacman -Syu bansos-go
     ```
 
     Termux `.deb`/`.pkg.tar.xz` packages and flat apt/pacman repo

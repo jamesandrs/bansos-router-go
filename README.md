@@ -68,14 +68,81 @@ before the port:
 
 ## Install
 
-```sh
-# desktop + Termux (auto-detects; Termux registers the flat apt/pacman
-# repo from GitHub Releases; installer hosted on GitHub Pages)
-curl -fsSL https://jamesandrs.github.io/bansos-router-go/install.sh | sh
+### Installation script (recommended)
 
-# omp plugin (oh-my-pi)
+Desktop (linux/darwin) and Termux (Android arm64) — auto-detects the
+platform. On Termux it registers the bansos-router-go repository
+(flat apt/pacman repo served from GitHub Releases; installer hosted
+on [GitHub Pages](https://jamesandrs.github.io/bansos-router-go))
+and installs `bansos-go`:
+
+```sh
+curl -fsSL https://jamesandrs.github.io/bansos-router-go/install.sh | sh
+bansos-go --version
+```
+
+### omp plugin ([oh-my-pi](https://github.com/can1357/oh-my-pi))
+
+Installs the `pi-bansos-router` extension from this repo's omp
+marketplace, so omp talks to the local daemon:
+
+```sh
 omp plugin marketplace add jamesandrs/bansos-router-go
 omp plugin install pi-bansos-router@bansos
+```
+
+Update the plugin later:
+
+```sh
+omp plugin marketplace update bansos
+omp plugin upgrade pi-bansos-router@bansos
+```
+
+### Manual install — apt (.deb, Termux)
+
+Download `bansos-go_<version>_aarch64.deb` from the
+[latest release](https://github.com/jamesandrs/bansos-router-go/releases/latest),
+then:
+
+```sh
+apt install ./bansos-go_<version>_aarch64.deb
+```
+
+### Manual install — termux-pacman
+
+Download `bansos-go-<version>-1-aarch64.pkg.tar.xz` from the
+[latest release](https://github.com/jamesandrs/bansos-router-go/releases/latest),
+then:
+
+```sh
+pacman -U ./bansos-go-<version>-1-aarch64.pkg.tar.xz
+```
+
+Verify manual downloads against `SHA256SUMS-termux.txt` (Termux
+packages) or `checksums.txt` (desktop archives) on the release.
+Desktop archives (`bansos-go_<version>_<os>_<arch>.tar.gz`, `.zip`
+for Windows) are on the same release page.
+
+### Direct download (no repository registered)
+
+The installer downloads the binary tarball directly and verifies its
+checksum — on Termux no apt/pacman repository is registered, so
+upgrades are manual:
+
+```sh
+curl -fsSL https://jamesandrs.github.io/bansos-router-go/install.sh | sh -s -- --direct
+```
+
+### Upgrade — apt (Termux)
+
+```sh
+apt upgrade bansos-go
+```
+
+### Upgrade — termux-pacman
+
+```sh
+pacman -Syu bansos-go
 ```
 
 ## Usage

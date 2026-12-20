@@ -4,23 +4,42 @@ Extension for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi) — and [pi]
 
 ## Installation
 
-oh-my-pi (omp):
+### omp plugin — marketplace (recommended)
+
+From this repo's [oh-my-pi](https://github.com/can1357/oh-my-pi)
+marketplace (no tarball extraction):
 
 ```bash
-# from this repo's omp marketplace (no tarball extraction):
 omp plugin marketplace add jamesandrs/bansos-router-go
 omp plugin install pi-bansos-router@bansos
-# updates later:
+```
+
+### omp plugin — update
+
+```bash
 omp plugin marketplace update bansos
 omp plugin upgrade pi-bansos-router@bansos
-# or from a local checkout / release tarball:
+```
+
+### omp plugin — local checkout
+
+From a local checkout or an extracted release tarball:
+
+```bash
 omp plugin install /path/to/bansos-router-go/extensions/pi
 ```
 
-pi loads the same package:
+### pi — npm
+
+[pi](https://github.com/earendil-works/pi) loads the same package:
 
 ```bash
 pi install npm:pi-bansos-router
+```
+
+### pi — local checkout
+
+```bash
 pi install /path/to/bansos-router-go/extensions/pi
 ```
 
