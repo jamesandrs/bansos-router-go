@@ -6,7 +6,7 @@ import { fetchDoctor } from "../../services/api";
 
 const HARNESS_LABEL: Record<HarnessState, { text: string; className: string }> = {
   configured: { text: "set up", className: "text-emerald-400" },
-  unconfigured: { text: "config found, bansos not added", className: "text-amber-300" },
+  unconfigured: { text: "config found, bansos-go not added", className: "text-amber-300" },
   missing: { text: "not set up", className: "text-[#71717a]" },
 };
 
@@ -39,7 +39,7 @@ export function HealthCard({ active }: { active: boolean }) {
         <div className="flex items-center gap-2 min-w-0">
           <div>
             <span className="text-xs font-bold text-white tracking-tight uppercase">Health check</span>
-            <p className="text-[11px] text-[#71717a]">Same checks as <code className="font-mono">bansos doctor</code>.</p>
+            <p className="text-[11px] text-[#71717a]">Same checks as <code className="font-mono">bansos-go doctor</code>.</p>
           </div>
         </div>
         <button

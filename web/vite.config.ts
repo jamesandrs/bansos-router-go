@@ -26,8 +26,8 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/v1": "http://127.0.0.1:17070",
-      "/bansos": "http://127.0.0.1:17070",
-      "/healthz": "http://127.0.0.1:17070",
+      "/bansos-go": "http://127.0.0.1:17070",
+      "/health": "http://127.0.0.1:17070",
     },
   },
 });

@@ -261,11 +261,11 @@ export function RelayFooterInfo() {
           <div className="p-3 rounded-lg bg-[#0c0e14] border border-[#1c1f2b] flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10px] text-[#71717a] font-mono uppercase">Toggle Relay</div>
-              <code className="text-white font-mono truncate block">bansos relay on | off</code>
+              <code className="text-white font-mono truncate block">bansos-go relay on | off</code>
             </div>
             <button
               type="button"
-              onClick={() => handleCopy("bansos relay on", "cli-toggle")}
+              onClick={() => handleCopy("bansos-go relay on", "cli-toggle")}
               className="p-1.5 rounded-md hover:bg-[#202026] text-[#71717a] hover:text-white transition cursor-pointer shrink-0"
               title="Copy command"
               aria-label="Copy toggle relay command"
@@ -277,11 +277,11 @@ export function RelayFooterInfo() {
           <div className="p-3 rounded-lg bg-[#0c0e14] border border-[#1c1f2b] flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10px] text-[#71717a] font-mono uppercase">Switch Active</div>
-              <code className="text-white font-mono truncate block">bansos relay use &lt;URL&gt;</code>
+              <code className="text-white font-mono truncate block">bansos-go relay use &lt;URL&gt;</code>
             </div>
             <button
               type="button"
-              onClick={() => handleCopy("bansos relay use <URL>", "cli-use")}
+              onClick={() => handleCopy("bansos-go relay use <URL>", "cli-use")}
               className="p-1.5 rounded-md hover:bg-[#202026] text-[#71717a] hover:text-white transition cursor-pointer shrink-0"
               title="Copy command"
               aria-label="Copy switch active relay command"
@@ -293,11 +293,11 @@ export function RelayFooterInfo() {
           <div className="p-3 rounded-lg bg-[#0c0e14] border border-[#1c1f2b] flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10px] text-[#71717a] font-mono uppercase">Save New Relay</div>
-              <code className="text-white font-mono truncate block">bansos relay url &lt;URL&gt;</code>
+              <code className="text-white font-mono truncate block">bansos-go relay url &lt;URL&gt;</code>
             </div>
             <button
               type="button"
-              onClick={() => handleCopy("bansos relay url <URL>", "cli-url")}
+              onClick={() => handleCopy("bansos-go relay url <URL>", "cli-url")}
               className="p-1.5 rounded-md hover:bg-[#202026] text-[#71717a] hover:text-white transition cursor-pointer shrink-0"
               title="Copy command"
               aria-label="Copy save new relay command"
@@ -309,11 +309,11 @@ export function RelayFooterInfo() {
           <div className="p-3 rounded-lg bg-[#0c0e14] border border-[#1c1f2b] flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10px] text-[#71717a] font-mono uppercase">List Relays</div>
-              <code className="text-white font-mono truncate block">bansos relay list</code>
+              <code className="text-white font-mono truncate block">bansos-go relay list</code>
             </div>
             <button
               type="button"
-              onClick={() => handleCopy("bansos relay list", "cli-list")}
+              onClick={() => handleCopy("bansos-go relay list", "cli-list")}
               className="p-1.5 rounded-md hover:bg-[#202026] text-[#71717a] hover:text-white transition cursor-pointer shrink-0"
               title="Copy command"
               aria-label="Copy list relays command"

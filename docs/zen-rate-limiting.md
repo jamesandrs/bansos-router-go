@@ -32,7 +32,7 @@ rotate identities/fingerprints to evade limits.
    - `x-opencode-project`, `x-opencode-client: cli`.
    - `User-Agent: opencode/<channel>/<version>/<name>`.
    - Session ids are `ses_` + time-derived hex + 14 base62 chars;
-     project ids are 40-hex. bansos reads the local opencode.db /
+     project ids are 40-hex. bansos-go reads the local opencode.db /
      `~/.bansos/zen-identity.json` identity when present.
 4. **Transport fingerprint.** The CLI runs on Bun (BoringSSL):
    TLS ClientHello (JA3/JA4), HTTP/1.1, Bun header order/casing

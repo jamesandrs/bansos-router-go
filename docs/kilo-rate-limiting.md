@@ -7,7 +7,7 @@ any OpenAI-compatible client works. Limiting is identity + quota.
 
 ## Identity layers
 
-1. **Anonymous** — no key (bansos sends `Authorization: Bearer anonymous`).
+1. **Anonymous** — no key (bansos-go sends `Authorization: Bearer anonymous`).
    Free models only (`:free` suffix / free-tagged catalog entries).
    **100 requests/hour per IP.** Shared egress (VPN/cloud) shares quota.
 2. **Signed-in** — Bearer API key (`kilo_pat_…`, `kilo_bot_…`, legacy

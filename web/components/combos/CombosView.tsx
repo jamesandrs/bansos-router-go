@@ -127,7 +127,7 @@ export function CombosView({ models, blockedSources, active, onApplied }: Combos
             <span className="text-xs font-bold text-white tracking-tight uppercase">Model combos</span>
             <p className="text-[11px] text-[#71717a] mt-0.5">
               Ordered fallback lists across providers, like 9router combos. Request <code className="font-mono">combo/&lt;name&gt;</code> (or the
-              bare name) and bansos tries each model in order. Applies as soon as you save.
+              bare name) and bansos-go tries each model in order. Applies as soon as you save.
             </p>
           </div>
           <div className="flex gap-2">

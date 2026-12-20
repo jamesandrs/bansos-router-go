@@ -95,7 +95,7 @@ type UpstreamActivity struct {
 	OK       int64 `json:"ok"`
 }
 
-// UsageStats is the getUsage() result served at /bansos/usage.
+// UsageStats is the getUsage() result served at /bansos-go/usage.
 type UsageStats struct {
 	TotalRequests     int64                        `json:"totalRequests"`
 	OKRequests        int64                        `json:"okRequests"`
@@ -185,7 +185,7 @@ func windowStart(window string, now int64) int64 {
 // Store is ActivityStore. Safe for concurrent use.
 type Store struct {
 	mu           sync.Mutex
-	dir          string // bansos dir (config.Dir())
+	dir          string // bansos-go dir (config.Dir())
 	activityDir  string // dir/activity
 	recent       []Event
 	days         map[string]*dayBucket

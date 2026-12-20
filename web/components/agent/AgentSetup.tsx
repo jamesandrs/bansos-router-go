@@ -209,7 +209,7 @@ export function AgentSetup({ models, daemonPort, onCatalogStale }: AgentSetupPro
               Agent & Model Configuration
             </span>
             <p className="text-[11px] text-[#71717a]">
-              Pick your coding agent, then which models bansos writes into its config.
+              Pick your coding agent, then which models bansos-go writes into its config.
             </p>
           </div>
 
@@ -419,11 +419,11 @@ export function AgentSetup({ models, daemonPort, onCatalogStale }: AgentSetupPro
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#1c1f2b]">
             <div className="text-[11px] text-[#9393a0] min-w-0">
               {activeAdapter?.status === "configured" ? (
-                <span className="text-emerald-400">{activeAdapter.name} already points at bansos.</span>
+                <span className="text-emerald-400">{activeAdapter.name} already points at bansos-go.</span>
               ) : activeAdapter?.status === "unconfigured" ? (
-                <span className="text-amber-300">{activeAdapter.name} has a config file, but bansos is not in it yet.</span>
+                <span className="text-amber-300">{activeAdapter.name} has a config file, but bansos-go is not in it yet.</span>
               ) : (
-                <span>Or let bansos write the config for you on the machine it runs on.</span>
+                <span>Or let bansos-go write the config for you on the machine it runs on.</span>
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -441,7 +441,7 @@ export function AgentSetup({ models, daemonPort, onCatalogStale }: AgentSetupPro
                     onClick={() => void handleSetup(true)}
                     className="px-3 min-h-9 rounded-md bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
                   >
-                    Remove bansos config
+                    Remove bansos-go config
                   </button>
                 </>
               ) : (
@@ -503,7 +503,7 @@ export function AgentSetup({ models, daemonPort, onCatalogStale }: AgentSetupPro
         <AgentConfigViewer
           renderData={nothingChecked ? null : renderData}
           rendering={rendering && !nothingChecked}
-          error={nothingChecked ? "Pick at least one model to see the config bansos would write." : renderError}
+          error={nothingChecked ? "Pick at least one model to see the config bansos-go would write." : renderError}
           activeAdapter={activeAdapter}
           strategy={strategy}
           copiedConfigIndex={copiedConfigIndex}

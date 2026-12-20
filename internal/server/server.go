@@ -1,8 +1,9 @@
 // Package server is the HTTP daemon: OpenAI chat/responses, Anthropic
-// messages, /v1/models, health/status, the /bansos admin API and the
+// messages, /v1/models, health/status, the /bansos-go admin API and the
 // dashboard. Ported from src/daemon/{server,admin,index}.ts in
-// jamesandrs/bansos-router; routes, headers and JSON shapes stay
-// byte-compatible where clients see them.
+// jamesandrs/bansos-router; headers and JSON shapes stay compatible
+// where clients see them. Deliberate route renames vs the original:
+// /healthz -> /health, /bansos/* admin API -> /bansos-go/*.
 package server
 
 import (
@@ -38,7 +39,7 @@ import (
 
 // Options wires a Server. ConfigFile defaults to config.ConfigFile();
 // Client defaults to http.DefaultClient; Version is reported by
-// /bansos/status and /bansos/doctor.
+// /bansos-go/status and /bansos-go/doctor.
 type Options struct {
 	Config                 config.Config
 	ConfigFile             string
@@ -50,7 +51,7 @@ type Options struct {
 	Upstreams []upstreams.Upstream
 	// ActivityDir overrides the activity store directory (tests).
 	ActivityDir string
-	// Restart is the POST /bansos/restart hook, called after the 202
+	// Restart is the POST /bansos-go/restart hook, called after the 202
 	// response is flushed. Nil (the default) enables the built-in
 	// re-exec restart when this process was started as the daemon
 	// (`bansos-go daemon` / foreground `start`), and leaves restart
@@ -67,7 +68,7 @@ type Options struct {
 	// daemon process.
 	PortFlag bool
 	BindFlag bool
-	// AutostartEnv overrides the /bansos/autostart environment (tests).
+	// AutostartEnv overrides the /bansos-go/autostart environment (tests).
 	AutostartEnv *autostart.Env
 }
 
@@ -482,11 +483,11 @@ func (s *Server) endFlight(id int64) { s.act.EndRequest(id) }
 // ---- routing ----
 
 var adminPaths = map[string]bool{
-	"/bansos/config": true, "/bansos/restart": true, "/bansos/logs": true,
-	"/bansos/doctor": true, "/bansos/adapters/apply": true,
-	"/bansos/adapters": true, "/bansos/adapters/render": true,
-	"/bansos/autostart": true, "/bansos/backup": true,
-	"/bansos/restore": true, "/bansos/activity/clear": true,
+	"/bansos-go/config": true, "/bansos-go/restart": true, "/bansos-go/logs": true,
+	"/bansos-go/doctor": true, "/bansos-go/adapters/apply": true,
+	"/bansos-go/adapters": true, "/bansos-go/adapters/render": true,
+	"/bansos-go/autostart": true, "/bansos-go/backup": true,
+	"/bansos-go/restore": true, "/bansos-go/activity/clear": true,
 }
 
 func (s *Server) Handler() http.Handler {
@@ -546,19 +547,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case method == "GET" && (path == "/v1/models" || path == "/models"):
 		s.handleModels(w, r)
-	case path == "/healthz":
-		s.handleHealthz(w, r)
-	case path == "/bansos/status":
+	case path == "/health":
+		s.handleHealth(w, r)
+	case path == "/bansos-go/status":
 		s.handleStatus(w, r)
-	case method == "POST" && path == "/bansos/refresh":
+	case method == "POST" && path == "/bansos-go/refresh":
 		s.handleRefresh(w, r)
-	case method == "GET" && path == "/bansos/usage":
+	case method == "GET" && path == "/bansos-go/usage":
 		window := r.URL.Query().Get("window")
 		if window == "" {
 			window = "all"
 		}
 		s.sendJSON(w, r, 200, s.act.Stats(window), nil)
-	case method == "GET" && path == "/bansos/events":
+	case method == "GET" && path == "/bansos-go/events":
 		limit := 100
 		if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 {
 			limit = min(n, 500)
@@ -569,7 +570,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sendJSON(w, r, 200, map[string]any{
 			"events": s.act.GetEvents(limit, window), "inFlight": s.act.GetInFlight()}, nil)
-	case path == "/bansos/relay" || path == "/bansos/relay/probe":
+	case path == "/bansos-go/relay" || path == "/bansos-go/relay/probe":
 		s.handleRelay(w, r, method, path)
 	case adminPaths[path]:
 		s.handleAdmin(w, r, method, path)
@@ -604,7 +605,7 @@ func (s *Server) providerCounts() []map[string]any {
 	return out
 }
 
-func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Config()
 	cat := s.Catalog()
 	relay := s.visibleRelay()

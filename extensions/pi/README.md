@@ -48,17 +48,21 @@ pi install /path/to/bansos-router-go/extensions/pi
 - Registers the `bansosr` provider in omp/pi. The daemon address comes from
   `~/.bansos/state.json`, so an auto-bumped port (17070 -> 17071 when 17070 is
   taken) is picked up instead of assumed.
-- Fetches the live free-model list from the daemon (5 s timeout, one retry
-  while a fresh daemon seeds its catalog) and caches it in
-  `~/.bansos/pi-models.json`. When the daemon cannot be reached it uses that
-  cache, and only falls back to the bundled snapshot if no catalog was ever
-  cached. Model names carry their upstream (`Big Pickle (Zen)`), and vision
-  models are registered with image input.
-- Spawns the daemon on demand if it is offline (`bansos start --bg`).
+- Fetches the live free-model list from the daemon and caches it in
+  `~/.bansos/pi-models.json`. Loading retries the daemon + catalog with
+  backoff (30 s budget) instead of falling back to a predefined model list:
+  a fresh daemon serves only its pinned seed until the first live refresh
+  lands, so the extension polls until the catalog is ready, then keeps
+  retrying in the background (up to 10 min) and re-registers the provider
+  when the live list arrives. The cache covers the wait when one exists.
+  Model names carry their upstream (`Big Pickle (Zen)`), and vision models
+  are registered with image input.
+- Spawns the daemon on demand if it is offline (`bansos-go start --bg`).
 - On quit, stops only the daemon it started itself: a daemon you were already
   running is left alone.
-- `/bansosr` reports router health, the active model count and relay state,
-  says so explicitly if the daemon has moved to a different port than this
-  session registered, and mentions a newer extension version on npm.
+- `/bansosr` retries starting the daemon and fetching the catalog,
+  re-registers the provider with the live list/port, and reports router
+  health, the active model count, relay state, and any newer
+  bansos-router-go release.
 - In strict mode only models from allowlisted upstreams are registered, since
   the daemon's `/v1/models` leaves the others out.

@@ -483,7 +483,7 @@ func fetchModels(opts Options) ([]upstreams.ModelDef, bool) {
 
 // Apply writes the harness config (applyAdapter + the runSetup dispatch).
 // Render returns the adapter info and rendered config writes without
-// touching disk (TS GET /bansos/adapters/render).
+// touching disk (TS GET /bansos-go/adapters/render).
 func Render(harness string, opts Options) (Info, []Write, error) {
 	e, err := prepare(harness, opts)
 	if err != nil {

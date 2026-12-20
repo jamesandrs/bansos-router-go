@@ -98,7 +98,7 @@ func (s *Server) serveUI(w http.ResponseWriter, r *http.Request, clean string) {
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
 	// SPA fallback for browser navigations outside the API surface
 	if r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") &&
-		!strings.HasPrefix(r.URL.Path, "/v1/") && !strings.HasPrefix(r.URL.Path, "/bansos/") {
+		!strings.HasPrefix(r.URL.Path, "/v1/") && !strings.HasPrefix(r.URL.Path, "/bansos-go/") {
 		s.serveUI(w, r, "/index.html")
 		return
 	}

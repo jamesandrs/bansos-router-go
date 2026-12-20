@@ -71,7 +71,7 @@ export function LogsView({ active }: { active: boolean }) {
             <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">Daemon log</h2>
           </div>
           <p className="text-xs text-[#9393a0] break-all">
-            Same output as <code className="font-mono">bansos logs</code>
+            Same output as <code className="font-mono">bansos-go logs</code>
             {path && <> · <code className="font-mono text-[#a1a1aa]">{path}</code></>}
           </p>
         </div>

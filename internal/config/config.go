@@ -18,7 +18,7 @@ import (
 	"github.com/jamesandrs/bansos-router-go/internal/security"
 )
 
-// Dir returns the bansos state directory: $BANSOS_DIR or ~/.bansos.
+// Dir returns the bansos-go state directory: $BANSOS_DIR or ~/.bansos.
 func Dir() string {
 	if d := os.Getenv("BANSOS_DIR"); d != "" {
 		return d

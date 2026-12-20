@@ -4,9 +4,9 @@ import type { AutostartState } from "../../types";
 import { fetchAutostart, setAutostart } from "../../services/api";
 
 const DETAIL: Record<NonNullable<AutostartState["manager"]>, string> = {
-  systemd: "Runs bansos as a systemd user service when you log in, and restarts it if it crashes.",
-  launchd: "Runs bansos as a LaunchAgent when you log in, and restarts it if it crashes.",
-  "startup-folder": "Runs bansos start --bg from your Startup folder when you log in.",
+  systemd: "Runs bansos-go as a systemd user service when you log in, and restarts it if it crashes.",
+  launchd: "Runs bansos-go as a LaunchAgent when you log in, and restarts it if it crashes.",
+  "startup-folder": "Runs bansos-go start --bg from your Startup folder when you log in.",
 };
 
 export function AutostartCard({ active }: { active: boolean }) {
@@ -28,8 +28,8 @@ export function AutostartCard({ active }: { active: boolean }) {
       const next = await setAutostart(!state.enabled);
       setState(next);
       setNote(next.enabled
-        ? "On. The bansos running now keeps going; from your next login it starts by itself."
-        : "Off. bansos keeps running until you stop it, and will not start at your next login.");
+        ? "On. The bansos-go running now keeps going; from your next login it starts by itself."
+        : "Off. bansos-go keeps running until you stop it, and will not start at your next login.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to change start-at-login");
     } finally {
@@ -81,7 +81,7 @@ export function AutostartCard({ active }: { active: boolean }) {
       {state?.broken && (
         <div className="p-3 rounded-lg border border-amber-800/40 bg-amber-950/30 text-xs text-amber-200 flex gap-2">
           <TriangleAlert className="h-4 w-4 shrink-0" />
-          <span>The saved command points at a node or bansos path that no longer exists. Turn this off and on again.</span>
+          <span>The saved command points at a node or bansos-go path that no longer exists. Turn this off and on again.</span>
         </div>
       )}
       {error && <p className="text-xs text-rose-300 break-words">{error}</p>}

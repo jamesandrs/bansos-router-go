@@ -326,7 +326,7 @@ func RunningDaemonUrl(port *float64) (*string, error) {
 	bind, _ := EffectiveBind()
 	base := "http://" + bind + ":" + jsNumString(effPort)
 	client := &http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := client.Get(base + "/healthz")
+	resp, err := client.Get(base + "/health")
 	if err != nil {
 		return nil, nil
 	}

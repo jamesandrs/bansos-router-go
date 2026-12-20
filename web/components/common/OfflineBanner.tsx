@@ -26,7 +26,7 @@ export function OfflineBanner({ daemonAddress, loadingStatus, onRetry }: Offline
       </div>
       <div className="flex items-center gap-2 self-stretch sm:self-auto shrink-0 font-mono w-full sm:w-auto justify-end">
         <span className="px-2.5 py-1 rounded bg-[#0c0e14] border border-[#1c1f2b] text-white text-[11px] select-all truncate">
-          bansos start
+          bansos-go start --bg
         </span>
         <button
           type="button"

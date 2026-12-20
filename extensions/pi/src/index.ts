@@ -49,9 +49,24 @@ function readEndpoint(): DaemonEndpoint {
 let endpoint: DaemonEndpoint = { host: "127.0.0.1", port: DEFAULT_PORT };
 
 const baseUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/v1`;
-const healthzUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/healthz`;
+const healthUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/health`;
 const modelsUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/v1/models`;
-const EXTENSION_VERSION = "0.6.6";
+const EXTENSION_VERSION = "0.1.0";
+// the Go daemon binary; the TypeScript original's `bansos` is a different program
+const DAEMON_BIN = "bansos-go";
+
+// model loading: retry the daemon + catalog instead of registering a
+// predefined list. Blocking budget at load, then background rounds that
+// re-register the provider when the live catalog lands.
+const LOAD_BUDGET_MS = 30_000;
+const BACKGROUND_BUDGET_MS = 10 * 60_000;
+
+function sleep(ms: number, unref = false): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (unref) timer.unref?.();
+  });
+}
 
 function isNewer(current: string, latest: string): boolean {
   const parse = (v: string) => v.replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -64,13 +79,15 @@ function isNewer(current: string, latest: string): boolean {
 
 async function checkExtensionUpdate(): Promise<{ hasUpdate: boolean; latest: string; current: string }> {
   try {
-    const res = await fetch("https://registry.npmjs.org/pi-bansos-router/latest", {
+    const res = await fetch("https://api.github.com/repos/jamesandrs/bansos-router-go/releases/latest", {
       signal: AbortSignal.timeout(1000),
+      headers: { accept: "application/vnd.github+json" },
     });
     if (res.ok) {
-      const data = (await res.json()) as { version?: string };
-      if (data.version && isNewer(EXTENSION_VERSION, data.version)) {
-        return { hasUpdate: true, latest: data.version, current: EXTENSION_VERSION };
+      const data = (await res.json()) as { tag_name?: string };
+      const latest = data.tag_name?.replace(/^v/, "");
+      if (latest && isNewer(EXTENSION_VERSION, latest)) {
+        return { hasUpdate: true, latest, current: EXTENSION_VERSION };
       }
     }
   } catch {
@@ -84,7 +101,8 @@ let spawnedDaemonPid: number | null = null;
 
 async function isDaemonAlive(e: DaemonEndpoint = endpoint): Promise<boolean> {
   return new Promise((resolve) => {
-    const req = http.get(healthzUrl(e), { timeout: 1000 }, (res) => {
+    const req = http.get(healthUrl(e), { timeout: 1000 }, (res) => {
+      res.resume();
       resolve(res.statusCode === 200);
     });
     req.on("error", () => resolve(false));
@@ -95,43 +113,48 @@ async function isDaemonAlive(e: DaemonEndpoint = endpoint): Promise<boolean> {
   });
 }
 
-async function ensureDaemonRunning(): Promise<boolean> {
-  endpoint = readEndpoint();
-  if (await isDaemonAlive()) return true;
+type DaemonEnsureResult = "ready" | "missing" | "timeout";
 
+// Spawn `bansos-go start --bg` if the daemon is offline and wait for
+// /health. "missing" means the binary is not on PATH: retrying the spawn
+// in this round cannot help, so callers stop blocking on it.
+async function ensureDaemonRunning(waitMs = 10_000): Promise<DaemonEnsureResult> {
+  endpoint = readEndpoint();
+  if (await isDaemonAlive()) return "ready";
+
+  let spawnFailed = false;
   try {
     const child =
       process.platform === "win32"
-        ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "bansos", "start", "--bg"], {
+        ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", DAEMON_BIN, "start", "--bg"], {
             stdio: "ignore",
             detached: true,
             windowsHide: true,
           })
-        : spawn("bansos", ["start", "--bg"], {
+        : spawn(DAEMON_BIN, ["start", "--bg"], {
             stdio: "ignore",
             detached: true,
           });
-    let spawnFailed = false;
     child.on("error", () => {
       spawnFailed = true;
     });
     child.unref();
-
-    const start = Date.now();
-    while (Date.now() - start < 5000) {
-      if (spawnFailed) return false;
-      await new Promise((r) => setTimeout(r, 200));
-      // re-read each tick: the spawned daemon may land on a bumped port, published in state.json
-      endpoint = readEndpoint();
-      if (await isDaemonAlive()) {
-        spawnedDaemonPid = readDaemonState()?.pid ?? null;
-        return true;
-      }
-    }
   } catch {
-    return false;
+    return "missing";
   }
-  return false;
+
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    if (spawnFailed) return "missing";
+    await sleep(200);
+    // re-read each tick: the spawned daemon may land on a bumped port, published in state.json
+    endpoint = readEndpoint();
+    if (await isDaemonAlive()) {
+      spawnedDaemonPid = readDaemonState()?.pid ?? null;
+      return "ready";
+    }
+  }
+  return spawnFailed ? "missing" : "timeout";
 }
 
 interface ModelsResult {
@@ -152,60 +175,123 @@ async function fetchModelsOnce(e: DaemonEndpoint = endpoint): Promise<ModelsResu
 }
 
 // A daemon that just started serves only its pinned seed (some models,
-// possibly outdated) until the first live refresh lands. Poll until the
-// catalog is ready instead of registering that partial list, keeping the
-// fullest list seen if the refresh outlasts the wait.
-async function fetchModels(e: DaemonEndpoint = endpoint): Promise<ModelsResult> {
-  const deadline = Date.now() + 20_000;
+// possibly outdated) until the first live refresh lands. Poll with backoff
+// until the catalog is ready instead of registering that partial list,
+// keeping the fullest list seen if the refresh outlasts the budget.
+async function fetchModels(budgetMs: number, e: DaemonEndpoint = endpoint): Promise<ModelsResult> {
+  const deadline = Date.now() + budgetMs;
   let best: ModelsResult = { models: [], catalogReady: false };
+  let delay = 500;
   for (;;) {
     const result = await fetchModelsOnce(e);
     if (result.models.length > best.models.length) best = result;
     if (result.catalogReady && result.models.length > 0) return result;
-    if (Date.now() >= deadline) return best;
-    await new Promise((r) => setTimeout(r, 500));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return best;
+    await sleep(Math.min(delay, remaining));
+    delay = Math.min(delay * 2, 2000);
   }
 }
 
+interface LiveModels extends ModelsResult {
+  daemonMissing: boolean;
+}
+
+// Retry rounds of ensure-daemon + fetch-catalog until the live catalog is
+// ready or the budget runs out. Each round re-reads state.json, so a
+// daemon that died, restarted, or moved ports mid-load is picked up.
+async function loadLiveModels(budgetMs: number): Promise<LiveModels> {
+  const deadline = Date.now() + budgetMs;
+  let best: ModelsResult = { models: [], catalogReady: false };
+  let delay = 500;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { ...best, daemonMissing: false };
+    const state = await ensureDaemonRunning(Math.min(10_000, remaining));
+    if (state === "missing") return { ...best, daemonMissing: true };
+    if (state === "ready") {
+      const slice = Math.min(deadline - Date.now(), 15_000);
+      if (slice > 0) {
+        const result = await fetchModels(slice);
+        if (result.models.length > best.models.length) best = result;
+        if (result.catalogReady && result.models.length > 0) return { ...result, daemonMissing: false };
+      }
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) return { ...best, daemonMissing: false };
+    await sleep(Math.min(delay, left));
+    delay = Math.min(delay * 2, 5000);
+  }
+}
 
 export default async function (pi: ExtensionAPI) {
-  const daemonReady = await ensureDaemonRunning();
+  let registeredEndpoint = endpoint;
+  let registeredCount = 0;
+  let stopped = false;
 
-  const live = daemonReady ? await fetchModels() : { models: [], catalogReady: false };
-  const cached = readCachedModels();
-  if (shouldCacheModels(live.models, cached, live.catalogReady)) writeCachedModels(live.models);
-  const models = chooseModels(live.models, cached, live.catalogReady);
+  const register = (models: ModelItem[]) => {
+    registeredEndpoint = endpoint;
+    registeredCount = models.length;
+    pi.registerProvider("bansosr", {
+      baseUrl: baseUrl(registeredEndpoint),
+      apiKey: "bansos",
+      api: "openai-responses",
+      models: models.map(toProviderModel),
+    });
+  };
 
-  // pi resolves the baseUrl once; remember it so a port move does not strand the provider
-  const registeredEndpoint = endpoint;
+  const applyLive = (live: ModelsResult) => {
+    const cached = readCachedModels();
+    if (shouldCacheModels(live.models, cached, live.catalogReady)) writeCachedModels(live.models);
+    register(chooseModels(live.models, cached, live.catalogReady));
+  };
 
-  pi.registerProvider("bansosr", {
-    baseUrl: baseUrl(registeredEndpoint),
-    apiKey: "bansos",
-    api: "openai-responses",
-    models: models.map(toProviderModel),
-  });
+  const live = await loadLiveModels(LOAD_BUDGET_MS);
+  applyLive(live);
 
-  pi.registerCommand("bansosr", {
-    description: "Check bansos router daemon status and models",
-    handler: async (_args: string, ctx: ExtensionCommandContext) => {
-      const alive = await isDaemonAlive(registeredEndpoint);
-      if (!alive) {
-        const current = readEndpoint();
-        if (current.port !== registeredEndpoint.port && (await isDaemonAlive(current))) {
-          ctx.ui.notify(
-            `bansos daemon moved to port ${current.port}; this session still points at ${registeredEndpoint.port}. Restart pi to pick it up.`,
-            "error",
-          );
+  // Catalog not ready yet (slow cold start, daemon installed/started after
+  // omp, network still coming up): keep retrying in the background and
+  // re-register when the live list lands. registerProvider takes effect
+  // immediately after the initial load phase.
+  if (!(live.catalogReady && live.models.length > 0)) {
+    void (async () => {
+      const deadline = Date.now() + BACKGROUND_BUDGET_MS;
+      let delay = 2000;
+      while (!stopped && Date.now() < deadline) {
+        await sleep(delay, true);
+        if (stopped) return;
+        const retry = await loadLiveModels(20_000);
+        if (stopped) return;
+        if (retry.catalogReady && retry.models.length > 0) {
+          applyLive(retry);
           return;
         }
-        ctx.ui.notify("bansos daemon is NOT running. Try: bansos start", "error");
+        // partial progress beats an empty provider while retries continue
+        if (registeredCount === 0 && retry.models.length > 0) applyLive(retry);
+        delay = Math.min(delay * 2, 30_000);
+      }
+    })();
+  }
+
+  pi.registerCommand("bansosr", {
+    description: "Check bansos-go router daemon status and models",
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      // manual retry: start the daemon / wait for the catalog, then
+      // re-register so this session picks up the live list and port
+      const live = await loadLiveModels(15_000);
+      if (live.models.length > 0) applyLive(live);
+      if (!(await isDaemonAlive(registeredEndpoint))) {
+        ctx.ui.notify(
+          live.daemonMissing
+            ? "bansos-go binary not found on PATH. Install bansos-router-go, then run /bansosr again."
+            : "bansos-go daemon is NOT running. Try: bansos-go start --bg",
+          "error",
+        );
         return;
       }
-      const liveModels = (await fetchModels(registeredEndpoint)).models;
       let relayInfo = "";
       try {
-        const res = await fetch(healthzUrl(registeredEndpoint), { signal: AbortSignal.timeout(1000) });
+        const res = await fetch(healthUrl(registeredEndpoint), { signal: AbortSignal.timeout(1000) });
         if (res.ok) {
           const body = (await res.json()) as { relay?: { enabled: boolean; url: string } };
           if (body.relay?.enabled && body.relay.url) {
@@ -217,19 +303,27 @@ export default async function (pi: ExtensionAPI) {
       } catch {
         // ignore
       }
-      ctx.ui.notify(`pi-bansos-router v${EXTENSION_VERSION} · daemon online (${liveModels.length} models${relayInfo})`, "info");
+      const catalogNote = live.catalogReady ? "" : ", catalog still refreshing";
+      ctx.ui.notify(
+        `pi-bansos-router v${EXTENSION_VERSION} · daemon online (${registeredCount} models${relayInfo}${catalogNote})`,
+        "info",
+      );
 
       const update = await checkExtensionUpdate();
       if (update.hasUpdate) {
-        ctx.ui.notify(`Update available for pi-bansos-router: ${update.current} -> ${update.latest} (run: pi update)`, "info");
+        ctx.ui.notify(
+          `Update available for pi-bansos-router: ${update.current} -> ${update.latest} (run: omp plugin marketplace update bansos && omp plugin upgrade pi-bansos-router@bansos)`,
+          "info",
+        );
       }
     },
   });
 
-  // auto kill daemon only when pi completely quits, not on session switch (/resume /new)
+  // auto kill daemon only when omp completely quits, not on session switch (/resume /new)
   pi.on("session_shutdown", async (event) => {
+    stopped = true;
     if (spawnedDaemonPid === null || event.reason !== "quit") return;
-    // signal only our pid (not `bansos stop`, which scans all); re-check state.json for recycling
+    // signal only our pid (not `bansos-go stop`, which scans all); re-check state.json for recycling
     if (readDaemonState()?.pid !== spawnedDaemonPid) return;
     try {
       process.kill(spawnedDaemonPid, "SIGTERM");

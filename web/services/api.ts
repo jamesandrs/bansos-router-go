@@ -22,7 +22,7 @@ import type {
 const BASE_URL = "";
 
 export async function fetchStatus(): Promise<DaemonStatus> {
-  const res = await fetch(`${BASE_URL}/bansos/status`);
+  const res = await fetch(`${BASE_URL}/bansos-go/status`);
   if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch status`);
   return res.json();
 }
@@ -34,19 +34,19 @@ export async function fetchModels(): Promise<ModelsResponse> {
 }
 
 export async function refreshCatalog(): Promise<{ refreshed: boolean; modelCount: number; alive: string[] }> {
-  const res = await fetch(`${BASE_URL}/bansos/refresh`, { method: "POST" });
+  const res = await fetch(`${BASE_URL}/bansos-go/refresh`, { method: "POST" });
   if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to refresh catalog`);
   return res.json();
 }
 
 export async function fetchAdapters(): Promise<AdapterSummary[]> {
-  const res = await fetch(`${BASE_URL}/bansos/adapters`);
+  const res = await fetch(`${BASE_URL}/bansos-go/adapters`);
   if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch adapters`);
   return res.json();
 }
 
 export async function renderAdapter(id: string, pick: ModelPick = {}): Promise<AdapterRenderResponse> {
-  const url = new URL(`${window.location.origin}/bansos/adapters/render`);
+  const url = new URL(`${window.location.origin}/bansos-go/adapters/render`);
   url.searchParams.set("id", id);
   if (pick.model) url.searchParams.set("model", pick.model);
   for (const m of pick.models ?? []) url.searchParams.append("models", m);
@@ -57,13 +57,13 @@ export async function renderAdapter(id: string, pick: ModelPick = {}): Promise<A
 }
 
 export async function fetchRelayState(): Promise<RelayStateResponse> {
-  const res = await fetch(`${BASE_URL}/bansos/relay`);
+  const res = await fetch(`${BASE_URL}/bansos-go/relay`);
   if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch relay state`);
   return res.json();
 }
 
 export async function probeRelay(url?: string): Promise<{ ok: boolean; status?: number; latencyMs?: number; error?: string }> {
-  const res = await fetch(`${BASE_URL}/bansos/relay/probe`, {
+  const res = await fetch(`${BASE_URL}/bansos-go/relay/probe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(url ? { url } : {}),
@@ -73,7 +73,7 @@ export async function probeRelay(url?: string): Promise<{ ok: boolean; status?: 
 }
 
 export async function updateRelayState(payload: RelayUpdatePayload): Promise<RelayStateResponse> {
-  const res = await fetch(`${BASE_URL}/bansos/relay`, {
+  const res = await fetch(`${BASE_URL}/bansos-go/relay`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -132,7 +132,7 @@ function httpError(res: Response, fallback: string): HttpError {
 }
 
 export async function fetchUsage(window: "today" | "7d" | "30d" | "60d" | "all" = "all"): Promise<UsageStats> {
-  const res = await fetch(`${BASE_URL}/bansos/usage?window=${window}`);
+  const res = await fetch(`${BASE_URL}/bansos-go/usage?window=${window}`);
   if (!res.ok) throw httpError(res, "Failed to fetch usage");
   return res.json();
 }
@@ -143,7 +143,7 @@ export interface EventsData {
 }
 
 export async function fetchEvents(limit = 100, window: "today" | "7d" | "30d" | "60d" | "all" = "all"): Promise<EventsData> {
-  const res = await fetch(`${BASE_URL}/bansos/events?limit=${limit}&window=${window}`);
+  const res = await fetch(`${BASE_URL}/bansos-go/events?limit=${limit}&window=${window}`);
   if (!res.ok) throw httpError(res, "Failed to fetch events");
   const body = (await res.json()) as { events?: ActivityEvent[]; inFlight?: InFlightRequest[] };
   return {
@@ -162,13 +162,13 @@ async function errorMessage(res: Response, fallback: string): Promise<string> {
 }
 
 export async function fetchConfig(): Promise<ConfigState> {
-  const res = await fetch(`${BASE_URL}/bansos/config`);
+  const res = await fetch(`${BASE_URL}/bansos-go/config`);
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}: Failed to load settings`));
   return res.json();
 }
 
 export async function saveConfig(patch: Partial<DaemonSettings>): Promise<ConfigState> {
-  const res = await fetch(`${BASE_URL}/bansos/config`, {
+  const res = await fetch(`${BASE_URL}/bansos-go/config`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
@@ -178,25 +178,25 @@ export async function saveConfig(patch: Partial<DaemonSettings>): Promise<Config
 }
 
 export async function restartDaemon(): Promise<{ restarting: boolean; port: number; bind: string }> {
-  const res = await fetch(`${BASE_URL}/bansos/restart`, { method: "POST" });
+  const res = await fetch(`${BASE_URL}/bansos-go/restart`, { method: "POST" });
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}: Failed to restart`));
   return res.json();
 }
 
 export async function fetchLogs(lines = 200): Promise<{ path: string; lines: string[] }> {
-  const res = await fetch(`${BASE_URL}/bansos/logs?lines=${lines}`);
+  const res = await fetch(`${BASE_URL}/bansos-go/logs?lines=${lines}`);
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}: Failed to load logs`));
   return res.json();
 }
 
 export async function fetchDoctor(): Promise<DoctorReport> {
-  const res = await fetch(`${BASE_URL}/bansos/doctor`);
+  const res = await fetch(`${BASE_URL}/bansos-go/doctor`);
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}: Failed to run health check`));
   return res.json();
 }
 
 export async function applyHarness(id: string, options: ModelPick & { undo?: boolean } = {}): Promise<SetupResult> {
-  const res = await fetch(`${BASE_URL}/bansos/adapters/apply`, {
+  const res = await fetch(`${BASE_URL}/bansos-go/adapters/apply`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id, ...options }),
@@ -206,13 +206,13 @@ export async function applyHarness(id: string, options: ModelPick & { undo?: boo
 }
 
 export async function fetchAutostart(): Promise<AutostartState> {
-  const res = await fetch(`${BASE_URL}/bansos/autostart`);
+  const res = await fetch(`${BASE_URL}/bansos-go/autostart`);
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}: Failed to read start-at-login`));
   return res.json();
 }
 
 export async function setAutostart(enabled: boolean): Promise<AutostartState> {
-  const res = await fetch(`${BASE_URL}/bansos/autostart`, {
+  const res = await fetch(`${BASE_URL}/bansos-go/autostart`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled }),
@@ -223,13 +223,13 @@ export async function setAutostart(enabled: boolean): Promise<AutostartState> {
 
 export async function fetchBackup(include?: string[]): Promise<BackupData> {
   const query = include && include.length ? `?include=${encodeURIComponent(include.join(","))}` : "";
-  const res = await fetch(`${BASE_URL}/bansos/backup${query}`);
+  const res = await fetch(`${BASE_URL}/bansos-go/backup${query}`);
   if (!res.ok) throw new Error(await errorMessage(res, `HTTP ${res.status}: Failed to export backup`));
   return res.json();
 }
 
 export async function restoreBackup(payload: { data: unknown; options?: RestoreOptions }): Promise<RestoreResponse> {
-  const res = await fetch(`${BASE_URL}/bansos/restore`, {
+  const res = await fetch(`${BASE_URL}/bansos-go/restore`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -239,7 +239,7 @@ export async function restoreBackup(payload: { data: unknown; options?: RestoreO
 }
 
 export async function clearActivity(): Promise<{ ok: boolean; cleared: boolean }> {
-  const res = await fetch(`${BASE_URL}/bansos/activity/clear`, {
+  const res = await fetch(`${BASE_URL}/bansos-go/activity/clear`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
   });

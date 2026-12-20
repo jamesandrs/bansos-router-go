@@ -697,18 +697,18 @@ func StaleDaemonNotice(baseUrl string) (*string, error) {
 		}
 		return "", false, nil
 	}
-	running, found, err := versionAt("/bansos/status")
+	running, found, err := versionAt("/bansos-go/status")
 	if err != nil {
 		return nil, nil
 	}
 	if !found {
-		running, found, err = versionAt("/bansos/doctor")
+		running, found, err = versionAt("/bansos-go/doctor")
 		if err != nil {
 			return nil, nil
 		}
 	}
 	if found && running != "" && isNewer(running, version) {
-		notice := "bansosd at " + baseUrl + " still runs " + running + ", but " + version + " is installed (run: bansos-go restart)"
+		notice := "bansos-go daemon at " + baseUrl + " still runs " + running + ", but " + version + " is installed (run: bansos-go restart)"
 		return &notice, nil
 	}
 	return nil, nil

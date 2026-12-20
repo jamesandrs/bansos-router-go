@@ -8,10 +8,10 @@ in-session. Go: released v0.1.0 binary via install.sh. Original:
 | Metric | bansos-go (Go) | bansos-router (TS/Bun) |
 |---|---|---|
 | Install footprint | **12.5 MB single static binary**, no runtime | 0.96 MB `dist/` + Bun (~103 MB) or Node (~122 MB) runtime |
-| Cold start to `/healthz` (median of 3, incl. spawn) | **79 ms** (111/77/79) | 169 ms (752/167/169) |
+| Cold start to `/health` (median of 3, incl. spawn) | **79 ms** (111/77/79) | 169 ms (752/167/169) |
 | `--version` (median of 20) | **21.0 ms** | 49.0 ms (Bun) |
 | Idle RSS (live catalog, after perf fix) | **27 MB** | 53 MB |
-| `GET /healthz` median / p95 (100 req) | **0.40 / 0.79 ms** | 0.49 / 1.15 ms |
+| `GET /health` median / p95 (100 req) | **0.40 / 0.79 ms** | 0.49 / 1.15 ms |
 | `GET /v1/models` median / p95 (100 req) | 0.41 / 0.60 ms | 0.40 / 0.95 ms |
 
 Honest read: Go wins on footprint, startup, and health-check latency;

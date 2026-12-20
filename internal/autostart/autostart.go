@@ -256,7 +256,7 @@ func unsupportedReason(env Env) string {
 	}
 	if manager == "systemd" {
 		if ok, _ := env.run("systemctl", "--user", "show-environment"); !ok {
-			return "systemd user services are not available here; add `bansos start --bg` to your desktop's startup applications instead"
+			return "systemd user services are not available here; add `bansos-go start --bg` to your desktop's startup applications instead"
 		}
 	}
 	return ""
@@ -383,7 +383,7 @@ func RestartManaged(env Env) (string, error) {
 		}
 		target := "gui/" + strconv.Itoa(*env.UID) + "/" + label
 		ok, stdout := env.run("launchctl", "print", target)
-		// loaded is not enough: after bansos stop the agent stays loaded
+		// loaded is not enough: after bansos-go stop the agent stays loaded
 		// but idle, and a manual daemon may own the port
 		if !ok || !regexp.MustCompile(`(?m)^\s*state = running$`).MatchString(stdout) {
 			return "", nil

@@ -246,21 +246,21 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
     if (!config) return;
     setConfirmRestart(false);
     setRestarting(true);
-    setNotice({ type: "info", message: "Restarting bansos..." });
+    setNotice({ type: "info", message: "Restarting bansos-go..." });
     try {
       const { port, bind } = await restartDaemon();
       const servedByDaemon = window.location.port === String(config.running.port);
       const reachableHere = isLoopback(bind) || bind === "0.0.0.0" || bind === "::";
       const host = reachableHere ? window.location.hostname : bind.includes(":") ? `[${bind}]` : bind;
       if (servedByDaemon && (port !== config.running.port || host !== window.location.hostname)) {
-        setNotice({ type: "info", message: `bansos is moving to ${host}:${port}. Opening the new address...` });
+        setNotice({ type: "info", message: `bansos-go is moving to ${host}:${port}. Opening the new address...` });
         await new Promise((r) => setTimeout(r, 2500));
         window.location.href = `${window.location.protocol}//${host}:${port}/`;
         return;
       }
       const next = await waitForDaemon();
       if (!next) {
-        setNotice({ type: "error", message: "bansos did not come back within 30 seconds. Check the Logs tab or the terminal." });
+        setNotice({ type: "error", message: "bansos-go did not come back within 30 seconds. Check the Logs tab or the terminal." });
         return;
       }
       setConfig(next);
@@ -268,7 +268,7 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
       setNotice({
         type: "success",
         message: next.running.port !== config.running.port
-          ? `Restarted on port ${next.running.port}. Anything that proxies to bansos must use the new port.`
+          ? `Restarted on port ${next.running.port}. Anything that proxies to bansos-go must use the new port.`
           : "Restarted with the saved settings.",
       });
       onApplied();
@@ -322,7 +322,7 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#202026] hover:bg-[#282832] border border-[#2e2e38] text-xs font-medium text-[#d4d4d8] hover:text-white cursor-pointer disabled:opacity-50 min-h-9"
                 >
                   {restarting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCw className="h-3.5 w-3.5" />}
-                  <span>{restarting ? "Restarting..." : "Restart bansos"}</span>
+                  <span>{restarting ? "Restarting..." : "Restart bansos-go"}</span>
                 </button>
               )}
             </div>
@@ -539,7 +539,7 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <Field label="Catalog refresh" hint="How often bansos asks each provider which free models exist.">
+          <Field label="Catalog refresh" hint="How often bansos-go asks each provider which free models exist.">
             <select
               value={draft.refreshIntervalMs}
               onChange={(e) => setDraft({ ...draft, refreshIntervalMs: Number((e.target as HTMLSelectElement).value) })}
@@ -571,8 +571,8 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
             hint={config.flags.bind
               ? "Set by the --bind flag; the saved value is ignored."
               : !isLoopback(draft.bind.trim())
-                ? <span className="text-amber-300">Other devices on your network will be able to reach bansos.</span>
-                : "127.0.0.1 keeps bansos reachable from this machine only."}
+                ? <span className="text-amber-300">Other devices on your network will be able to reach bansos-go.</span>
+                : "127.0.0.1 keeps bansos-go reachable from this machine only."}
           >
             <input
               type="text"

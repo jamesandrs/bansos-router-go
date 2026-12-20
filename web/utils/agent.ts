@@ -50,7 +50,7 @@ export function getHarnessStrategy(mode: ModelMode, modelCount: number) {
     case "discovery":
       return {
         label: "Discovers models from /v1/models",
-        description: "The agent lists the live models from bansos itself",
+        description: "The agent lists the live models from bansos-go itself",
         color: "text-cyan-300 bg-cyan-950/60 border-cyan-800/40",
       };
     default:
@@ -83,7 +83,7 @@ export function pickFromChecked(models: ModelItem[], checked: string[]): ModelPi
 }
 
 export function setupCommand(adapterId: string, pick: ModelPick): string {
-  const parts = [`bansos setup ${adapterId}`];
+  const parts = [`bansos-go setup ${adapterId}`];
   if (pick.model) parts.push(`--model ${pick.model}`);
   if (pick.upstreams?.length) parts.push(`--upstream ${pick.upstreams.join(",")}`);
   if (pick.models?.length) parts.push(`--models ${pick.models.join(",")}`);

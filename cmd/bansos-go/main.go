@@ -87,7 +87,7 @@ func run(args []string) int {
 	case "models":
 		return runModels(jsonOut)
 	case "refresh":
-		return daemonPost("/bansos/refresh", jsonOut)
+		return daemonPost("/bansos-go/refresh", jsonOut)
 	case "usage":
 		return runUsage(jsonOut)
 	case "logs":
@@ -218,7 +218,7 @@ func runStart(args []string) int {
 		return runDaemon(args)
 	}
 	if url := runningURL(f); url != "" {
-		fmt.Printf("bansosd already running at %s\n", url)
+		fmt.Printf("bansos-go daemon already running at %s\n", url)
 		return 0
 	}
 	exe, err := os.Executable()
@@ -255,7 +255,7 @@ func runStart(args []string) int {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	fmt.Printf("\n● bansosd started in background (pid %d)\n  ├── Web UI   : http://%s:%d\n  ├── API Base : http://%s:%d/v1\n  └── Log file : %s\n\nwatch logs live with: bansos-go logs\n", pid, bind, port, bind, port, config.LogFile())
+	fmt.Printf("\n● bansos-go daemon started in background (pid %d)\n  ├── Web UI   : http://%s:%d\n  ├── API Base : http://%s:%d/v1\n  └── Log file : %s\n\nwatch logs live with: bansos-go logs\n", pid, bind, port, bind, port, config.LogFile())
 	return 0
 }
 
@@ -278,7 +278,7 @@ func runDaemon(args []string) int {
 	}
 	if !f.bgChild {
 		if url := runningURL(f); url != "" {
-			fmt.Printf("bansosd already running at %s\n", url)
+			fmt.Printf("bansos-go daemon already running at %s\n", url)
 			return 0
 		}
 	}
@@ -290,7 +290,7 @@ func runDaemon(args []string) int {
 		out = io.MultiWriter(os.Stdout, logFile)
 		defer logFile.Close()
 	}
-	log := logger.New("bansosd", out)
+	log := logger.New("bansos-go", out)
 	if err := security.AssertBindAllowed(bind, cfg.Security, f.unsafe); err != nil {
 		log.Error(err.Error(), nil)
 		return 1
@@ -331,9 +331,9 @@ func runDaemon(args []string) int {
 		"pid": os.Getpid(), "port": port, "bind": bind,
 		"startedAt": time.Now().UnixMilli(), "flags": flags,
 	})
-	log.Info(fmt.Sprintf("bansosd listening on http://%s:%d", bind, port), nil)
+	log.Info(fmt.Sprintf("bansos-go daemon listening on http://%s:%d", bind, port), nil)
 	if os.Getenv("BANSOS_LOG") != "json" {
-		fmt.Fprintf(out, "\n● bansosd online (port %d)\n  ├── Web UI   : http://%s:%d\n  └── API Base : http://%s:%d/v1\n\n", port, bind, port, bind, port)
+		fmt.Fprintf(out, "\n● bansos-go daemon online (port %d)\n  ├── Web UI   : http://%s:%d\n  └── API Base : http://%s:%d/v1\n\n", port, bind, port, bind, port)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -602,7 +602,7 @@ func runRestart(args []string) int {
 }
 
 func runStatus(jsonOut bool) int {
-	body, code, err := daemonGet("/bansos/status")
+	body, code, err := daemonGet("/bansos-go/status")
 	if err != nil || code != 200 {
 		if jsonOut {
 			fmt.Println(`{"ok":false,"daemons":[]}`)
@@ -666,7 +666,7 @@ func runModels(jsonOut bool) int {
 }
 
 func runUsage(jsonOut bool) int {
-	body, code, err := daemonGet("/bansos/usage")
+	body, code, err := daemonGet("/bansos-go/usage")
 	if err != nil || code != 200 {
 		fmt.Fprintf(os.Stderr, "bansos-go usage: daemon not reachable at %s. Start it with \"bansos-go start\"\n", baseURL())
 		return 1
@@ -688,7 +688,7 @@ func runUsage(jsonOut bool) int {
 func runLogs(args []string) int {
 	for _, a := range args {
 		if a == "--activity" {
-			body, code, err := daemonGet("/bansos/events?limit=100")
+			body, code, err := daemonGet("/bansos-go/events?limit=100")
 			if err != nil || code != 200 {
 				fmt.Fprintf(os.Stderr, "bansos-go logs: daemon not reachable at %s\n", baseURL())
 				return 1
@@ -771,7 +771,7 @@ func runPing(args []string, jsonOut bool) int {
 }
 
 func runDoctor(jsonOut bool) int {
-	body, code, err := daemonGet("/bansos/doctor")
+	body, code, err := daemonGet("/bansos-go/doctor")
 	if err == nil && code == 200 {
 		fmt.Println(string(body))
 		return 0
@@ -1000,7 +1000,7 @@ func runRelay(args []string) int {
 	}
 	switch action {
 	case "status", "list":
-		body, code, err := daemonGet("/bansos/relay")
+		body, code, err := daemonGet("/bansos-go/relay")
 		if err != nil || code != 200 {
 			fmt.Fprintf(os.Stderr, "bansos-go relay: daemon not reachable at %s\n", baseURL())
 			return 1
@@ -1012,15 +1012,15 @@ func runRelay(args []string) int {
 			fmt.Fprintln(os.Stderr, "usage: bansos-go relay on <url>")
 			return 1
 		}
-		return daemonPostJSON("/bansos/relay", map[string]any{"url": args[1], "enabled": true})
+		return daemonPostJSON("/bansos-go/relay", map[string]any{"url": args[1], "enabled": true})
 	case "off":
-		return daemonPostJSON("/bansos/relay", map[string]any{"enabled": false})
+		return daemonPostJSON("/bansos-go/relay", map[string]any{"enabled": false})
 	case "remove":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: bansos-go relay remove <url>")
 			return 1
 		}
-		return daemonPostJSON("/bansos/relay", map[string]any{"remove": args[1]})
+		return daemonPostJSON("/bansos-go/relay", map[string]any{"remove": args[1]})
 	default:
 		fmt.Fprintf(os.Stderr, "bansos-go relay: unknown action %q (status|list|on|off|use|remove)\n", action)
 		return 1
@@ -1045,7 +1045,7 @@ func daemonPostJSON(path string, payload map[string]any) int {
 }
 
 func runBackup(args []string) int {
-	body, code, err := daemonGet("/bansos/backup")
+	body, code, err := daemonGet("/bansos-go/backup")
 	if err != nil || code != 200 {
 		fmt.Fprintf(os.Stderr, "bansos-go backup: daemon not reachable at %s\n", baseURL())
 		return 1
@@ -1073,7 +1073,7 @@ func runRestore(args []string) int {
 		return 1
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Post(baseURL()+"/bansos/restore", "application/json", strings.NewReader(string(data)))
+	resp, err := client.Post(baseURL()+"/bansos-go/restore", "application/json", strings.NewReader(string(data)))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bansos-go restore: daemon not reachable at %s\n", baseURL())
 		return 1

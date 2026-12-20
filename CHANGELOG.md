@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- omp extension fixed: it still spawned the TypeScript original's `bansos`
+  binary, so the daemon never auto-started. It now spawns `bansos-go`,
+  retries daemon + catalog loading with backoff (30 s at load, then
+  background rounds up to 10 min that re-register the provider) instead of
+  falling back to a predefined model list, and `/bansosr` retries manually.
+- Remaining `bansos` program/command references renamed to `bansos-go`
+  (dashboard, CLI messages, docs). Compat identifiers unchanged:
+  `~/.bansos/`, `BANSOS_*` env, `x-bansos-*` headers, harness provider id,
+  marketplace/plugin names.
+- Routes moved: `GET /healthz` -> `GET /health`, admin API
+  `/bansos/*` -> `/bansos-go/*`. Restart the daemon after upgrading;
+  older daemons/extensions do not answer the new routes.
+- Dashboard bundle rebuilt; five stale hashed bundles removed from the
+  embedded UI.
+
 - CI/release workflow overhaul: least-privilege permissions,
   concurrency control, actions pinned to commit SHAs with Dependabot
   updates (actions + Go modules), Go/Bun versions pinned from

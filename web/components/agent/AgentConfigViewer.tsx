@@ -105,7 +105,7 @@ export function AgentConfigViewer({
 
       {/* Tips */}
       <div className="bg-[#0c0e14] border-t border-[#1c1f2b] px-3 sm:px-4 py-2.5 text-[10px] sm:text-[11px] text-[#9393a0] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1">
-        <span>Undo it any time with <code>bansos setup {selectedAdapterId} --undo</code>.</span>
+        <span>Undo it any time with <code>bansos-go setup {selectedAdapterId} --undo</code>.</span>
       </div>
     </div>
   );

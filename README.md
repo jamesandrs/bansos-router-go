@@ -27,7 +27,7 @@ OpenAI/Anthropic-compatible harness at it:
 - `POST /v1/chat/completions` (OpenAI chat, streaming SSE)
 - `POST /v1/responses` (OpenAI Responses)
 - `POST /v1/messages` (Anthropic)
-- `GET /v1/models`, `GET /healthz`
+- `GET /v1/models`, `GET /health`
 - Web dashboard for models, combos, activity, playground, logs, settings
 
 ## Improvements over the original fork

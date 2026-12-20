@@ -99,7 +99,7 @@ func do(t *testing.T, s *Server, method, path, body string, headers map[string]s
 	return rec.Code, out, raw
 }
 
-func TestHealthzAndModelsCombo(t *testing.T) {
+func TestHealthAndModelsCombo(t *testing.T) {
 	cfg := config.Default()
 	cfg.Combos = []routing.Combo{{Name: "fast", Models: []string{"m-a", "m-b"}}}
 	ups := []upstreams.Upstream{
@@ -110,9 +110,9 @@ func TestHealthzAndModelsCombo(t *testing.T) {
 	}
 	s, _ := newTestServer(t, cfg, ups, nil)
 
-	code, body, _ := do(t, s, "GET", "/healthz", "", nil)
+	code, body, _ := do(t, s, "GET", "/health", "", nil)
 	if code != 200 || body["status"] != "ok" {
-		t.Fatalf("healthz: %d %v", code, body)
+		t.Fatalf("health: %d %v", code, body)
 	}
 	code, body, _ = do(t, s, "GET", "/v1/models", "", nil)
 	if code != 200 {
@@ -185,7 +185,7 @@ func TestChatFailover429(t *testing.T) {
 		t.Fatalf("a called %d times, want 1 (Retry-After over budget)", aCalls.Load())
 	}
 	// activity recorded the completion
-	code, body, _ = do(t, s, "GET", "/bansos/events", "", nil)
+	code, body, _ = do(t, s, "GET", "/bansos-go/events", "", nil)
 	if code != 200 || len(body["events"].([]any)) == 0 {
 		t.Fatalf("events: %d %v", code, body)
 	}
@@ -232,7 +232,7 @@ func TestAdminSettingsPutLiveApply(t *testing.T) {
 	if err := os.WriteFile(cfgFile, []byte(`{"customField":{"keep":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, body, raw := do(t, s, "PUT", "/bansos/config",
+	code, body, raw := do(t, s, "PUT", "/bansos-go/config",
 		`{"retry":{"maxRetries":5,"maxTimeoutSeconds":30},`+
 			`"combos":[{"name":"fast","models":["m-a"]}],`+
 			`"plugins":{"caveman":{"enabled":true,"level":"lite"}}}`, nil)
@@ -257,7 +257,7 @@ func TestAdminSettingsPutLiveApply(t *testing.T) {
 		t.Fatalf("combo not live in models: %v", first)
 	}
 	// invalid patch rejected
-	code, _, _ = do(t, s, "PUT", "/bansos/config", `{"retry":{"maxRetries":99,"maxTimeoutSeconds":1}}`, nil)
+	code, _, _ = do(t, s, "PUT", "/bansos-go/config", `{"retry":{"maxRetries":99,"maxTimeoutSeconds":1}}`, nil)
 	if code != 400 {
 		t.Fatalf("invalid retry: got %d", code)
 	}

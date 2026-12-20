@@ -30,7 +30,7 @@ import (
 	"github.com/jamesandrs/bansos-router-go/internal/upstreams"
 )
 
-// ---- /bansos/config settings view + save (TS admin.ts) ----
+// ---- /bansos-go/config settings view + save (TS admin.ts) ----
 
 func securityView(sec security.Config) map[string]any {
 	return map[string]any{
@@ -367,7 +367,7 @@ func (s *Server) saveConfig(body any) (int, map[string]any) {
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, path string) {
 	if !isLoopbackHost(peerIP(r)) {
-		s.sendJSON(w, r, 403, errBody("settings can only be changed from the machine running bansos"), nil)
+		s.sendJSON(w, r, 403, errBody("settings can only be changed from the machine running bansos-go"), nil)
 		return
 	}
 	readJSON := func() (any, bool) {
@@ -387,9 +387,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 	badJSON := func() { s.sendJSON(w, r, 400, errBody("invalid json body"), nil) }
 
 	switch {
-	case path == "/bansos/config" && method == "GET":
+	case path == "/bansos-go/config" && method == "GET":
 		s.sendJSON(w, r, 200, s.configView(), nil)
-	case path == "/bansos/config" && (method == "POST" || method == "PUT"):
+	case path == "/bansos-go/config" && (method == "POST" || method == "PUT"):
 		body, ok := readJSON()
 		if !ok {
 			badJSON()
@@ -397,23 +397,23 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 		}
 		status, out := s.saveConfig(body)
 		s.sendJSON(w, r, status, out, nil)
-	case path == "/bansos/restart" && method == "POST":
+	case path == "/bansos-go/restart" && method == "POST":
 		s.handleRestart(w, r)
-	case path == "/bansos/logs" && method == "GET":
+	case path == "/bansos-go/logs" && method == "GET":
 		max := 200
 		if n, err := strconv.Atoi(r.URL.Query().Get("lines")); err == nil && n > 0 {
 			max = min(n, 2000)
 		}
 		file := config.LogFile()
 		s.sendJSON(w, r, 200, map[string]any{"path": file, "lines": tailLines(file, max)}, nil)
-	case path == "/bansos/doctor" && method == "GET":
+	case path == "/bansos-go/doctor" && method == "GET":
 		s.handleDoctor(w, r)
-	case path == "/bansos/activity/clear" && method == "POST":
+	case path == "/bansos-go/activity/clear" && method == "POST":
 		_ = s.act.Clear()
 		s.sendJSON(w, r, 200, map[string]any{"ok": true, "cleared": true}, nil)
-	case path == "/bansos/backup" && method == "GET":
+	case path == "/bansos-go/backup" && method == "GET":
 		s.sendJSON(w, r, 200, s.createBackup(r), nil)
-	case path == "/bansos/restore" && method == "POST":
+	case path == "/bansos-go/restore" && method == "POST":
 		body, ok := readJSON()
 		if !ok {
 			badJSON()
@@ -421,7 +421,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 		}
 		status, out := s.restoreBackup(body)
 		s.sendJSON(w, r, status, out, nil)
-	case path == "/bansos/adapters" && method == "GET":
+	case path == "/bansos-go/adapters" && method == "GET":
 		statusByID := map[string]string{}
 		if statuses, err := s.harnessStatuses(); err == nil {
 			for _, h := range statuses {
@@ -443,7 +443,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 				"configPaths": info.ConfigPaths, "status": status})
 		}
 		s.sendJSON(w, r, 200, out, nil)
-	case path == "/bansos/adapters/render" && method == "GET":
+	case path == "/bansos-go/adapters/render" && method == "GET":
 		q := r.URL.Query()
 		id := q.Get("id")
 		if id == "" {
@@ -463,9 +463,9 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 			config = append(config, map[string]any{"path": wr.Path, "content": wr.Content, "mode": wr.Mode})
 		}
 		s.sendJSON(w, r, 200, map[string]any{"id": info.ID, "name": info.Name, "wire": info.Wire, "config": config}, nil)
-	case path == "/bansos/autostart" && method == "GET":
+	case path == "/bansos-go/autostart" && method == "GET":
 		s.sendJSON(w, r, 200, autostart.GetStatus(s.autostart()), nil)
-	case path == "/bansos/autostart" && method == "POST":
+	case path == "/bansos-go/autostart" && method == "POST":
 		body, ok := readJSON()
 		if !ok {
 			badJSON()
@@ -491,7 +491,7 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 			return
 		}
 		s.sendJSON(w, r, 200, st, nil)
-	case path == "/bansos/adapters/apply" && method == "POST":
+	case path == "/bansos-go/adapters/apply" && method == "POST":
 		body, ok := readJSON()
 		if !ok {
 			badJSON()
@@ -645,7 +645,7 @@ func portFree(port int, bind string) bool {
 	return true
 }
 
-// handleRestart mirrors TS POST /bansos/restart: 501 without a hook,
+// handleRestart mirrors TS POST /bansos-go/restart: 501 without a hook,
 // 409 when moving to a saved port/bind that is already taken, else
 // 202 {restarting, port, bind} and the hook runs after the response.
 func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
@@ -705,7 +705,7 @@ func (s *Server) autostart() autostart.Env {
 	return autostart.DefaultEnv()
 }
 
-// handleDoctor mirrors TS GET /bansos/doctor.
+// handleDoctor mirrors TS GET /bansos-go/doctor.
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 	warnings, _ := state.LoadConfigWarnings(jsonv.Str(s.configFile))
 	if warnings == nil {
@@ -734,7 +734,7 @@ type SetupLine struct {
 	Text string `json:"text"`
 }
 
-// SetupRequest is a validated POST /bansos/adapters/apply, ready for a
+// SetupRequest is a validated POST /bansos-go/adapters/apply, ready for a
 // setup engine. Context is adapters.BuildSetupContext's result.
 type SetupRequest struct {
 	ID        string
@@ -1143,7 +1143,7 @@ func isValidRelayURL(v any) bool {
 
 func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request, method, path string) {
 	cfg := s.Config()
-	if path == "/bansos/relay" && method == "GET" {
+	if path == "/bansos-go/relay" && method == "GET" {
 		s.sendJSON(w, r, 200, s.relayView(), nil)
 		return
 	}
@@ -1153,7 +1153,7 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request, method, pat
 	}
 	if !cfg.Security.RelayAllowed() {
 		what := "relay mutation"
-		if path == "/bansos/relay/probe" {
+		if path == "/bansos-go/relay/probe" {
 			what = "relay"
 		}
 		s.sendJSON(w, r, 403, map[string]any{"error": map[string]any{
@@ -1171,7 +1171,7 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request, method, pat
 		s.sendJSON(w, r, 400, errBody("invalid json body"), nil)
 		return
 	}
-	if path == "/bansos/relay/probe" {
+	if path == "/bansos-go/relay/probe" {
 		s.relayProbe(w, r, body)
 		return
 	}
