@@ -247,7 +247,7 @@ func fetchJSONChecked(ctx context.Context, client *http.Client, url string, head
 		_, _ = io.Copy(io.Discard, res.Body)
 		return jsonv.Null(), false, false
 	}
-	data, err := io.ReadAll(res.Body)
+	data, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
 	if err != nil {
 		return jsonv.Null(), false, false
 	}
@@ -256,6 +256,49 @@ func fetchJSONChecked(ctx context.Context, client *http.Client, url string, head
 		return jsonv.Null(), false, true
 	}
 	return v, true, false
+}
+
+// fetchModelsDevIndex fetches the models.dev index but decodes only
+// the opencode.models subtree. The full index is megabytes of other
+// providers; parsing it into a jsonv DOM (10-30x wire size) was the
+// catalog-refresh heap peak. Same ok/malformed semantics as
+// fetchJSONChecked.
+func fetchModelsDevIndex(ctx context.Context, client *http.Client, url string, timeout time.Duration) (jsonv.Value, bool, bool) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return jsonv.Null(), false, false
+	}
+	res, err := httpClientOrDefault(client).Do(req)
+	if err != nil {
+		return jsonv.Null(), false, false
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		_, _ = io.Copy(io.Discard, res.Body)
+		return jsonv.Null(), false, false
+	}
+	var envelope struct {
+		Opencode struct {
+			Models json.RawMessage `json:"models"`
+		} `json:"opencode"`
+	}
+	dec := json.NewDecoder(io.LimitReader(res.Body, 64<<20))
+	if err := dec.Decode(&envelope); err != nil {
+		return jsonv.Null(), false, true
+	}
+	if dec.More() {
+		return jsonv.Null(), false, true
+	}
+	if len(envelope.Opencode.Models) == 0 {
+		return jsonv.Undefined(), true, false
+	}
+	models, err := jsonv.Parse(envelope.Opencode.Models)
+	if err != nil {
+		return jsonv.Null(), false, true
+	}
+	return models, true, false
 }
 
 func jString(v jsonv.Value, key string) string {
@@ -1066,7 +1109,7 @@ func (u *zenUpstream) FetchCatalog(ctx context.Context) ([]ModelDef, bool) {
 	}
 	indexCh := make(chan result, 1)
 	go func() {
-		body, ok, malformed := fetchJSONChecked(ctx, u.client, u.indexURL, nil, 10*time.Second)
+		body, ok, malformed := fetchModelsDevIndex(ctx, u.client, u.indexURL, 10*time.Second)
 		indexCh <- result{body, ok, malformed}
 	}()
 	listing, listOK := fetchJSON(ctx, u.client, u.modelsURL, opencodeHeaders(nil, true), 6*time.Second)
@@ -1085,7 +1128,7 @@ func (u *zenUpstream) FetchCatalog(ctx context.Context) ([]ModelDef, bool) {
 	}
 	indexed := jsonv.Undefined()
 	if index.ok {
-		indexed = optProp(optProp(index.body, "opencode"), "models")
+		indexed = index.body // already opencode.models (envelope decode)
 	}
 	kept := []ModelDef{}
 	for _, entry := range entries {
@@ -1183,10 +1226,14 @@ func zenIdentityFile() string {
 }
 
 func saveZenIdentityLocked(identity zenIdentity) {
+	unchanged := cachedZenIdentity != nil && *cachedZenIdentity == identity
 	cachedZenIdentity = &identity
 	lastIdentityCheck = time.Now()
 	if identity.Supersedes != "" {
 		burnedZenSession = identity.Supersedes
+	}
+	if unchanged {
+		return // passthrough headers re-save the same identity per attempt
 	}
 	_ = os.MkdirAll(config.Dir(), 0o755)
 	if data, err := json.MarshalIndent(identity, "", "  "); err == nil {
@@ -1596,6 +1643,22 @@ func fingerprintTools(shape string) []any {
 		}
 	}
 	return out
+}
+
+// fingerprintToolsJSON is the marshaled fingerprint pair, precomputed:
+// RetryShape compared by re-marshaling it on every 429 rotation.
+var fingerprintJSONCache = func() map[string]string {
+	out := map[string]string{}
+	for _, shape := range []string{"chat", "responses"} {
+		if data, err := json.Marshal(fingerprintTools(shape)); err == nil {
+			out[shape] = string(data)
+		}
+	}
+	return out
+}()
+
+func fingerprintToolsJSON(shape string) string {
+	return fingerprintJSONCache[shape]
 }
 
 func asMap(v any) map[string]any {
@@ -2057,8 +2120,7 @@ func (u *zenUpstream) RetryShape(body map[string]any, m ModelDef) map[string]any
 	}
 	fingerprint := fingerprintTools(shape)
 	currentJSON, err1 := json.Marshal(tools)
-	fingerprintJSON, err2 := json.Marshal(fingerprint)
-	if err1 == nil && err2 == nil && string(currentJSON) == string(fingerprintJSON) {
+	if err1 == nil && string(currentJSON) == fingerprintToolsJSON(shape) {
 		return nil
 	}
 	out := cloneMap(body)

@@ -39,7 +39,6 @@ const defaultPort = 17070
 const maxPort = 17090
 
 func main() {
-	tlsroots.Install()
 	os.Exit(run(os.Args[1:]))
 }
 
@@ -57,6 +56,13 @@ func run(args []string) int {
 	if len(args) == 0 {
 		usage()
 		return 0
+	}
+	// CA bundle loading is the dominant cold-start cost on Termux;
+	// version/help/config never dial, so skip it for them.
+	switch args[0] {
+	case "--version", "-v", "version", "--help", "-h", "help", "config":
+	default:
+		tlsroots.Install()
 	}
 	switch args[0] {
 	case "--version", "-v", "version":

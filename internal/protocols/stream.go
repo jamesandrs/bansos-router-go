@@ -430,7 +430,7 @@ type anthTool struct {
 	dropped   bool
 	id        V // raw tc.id, may be undefined
 	name      string
-	args      string
+	args      strings.Builder
 	translate Translator
 }
 
@@ -453,7 +453,7 @@ type AnthropicEncoder struct {
 	nextIndex int
 	sawText   bool
 
-	thinkingBuffer string
+	thinkingBuffer strings.Builder
 	toolCalls      map[int]*anthTool
 	toolOrder      []int
 
@@ -521,7 +521,7 @@ func (e *AnthropicEncoder) Push(chunk jsonv.Value) []string {
 		reasoningText = s
 	}
 	if reasoningText != "" {
-		e.thinkingBuffer += reasoningText
+		e.thinkingBuffer.WriteString(reasoningText)
 		out = append(out, e.ensureOpen("thinking", obj(mem("type", str("thinking")), mem("thinking", str(""))))...)
 		out = append(out, e.deltaFrame(obj(mem("type", str("thinking_delta")), mem("thinking", str(reasoningText)))))
 	}
@@ -571,7 +571,7 @@ func (e *AnthropicEncoder) Push(chunk jsonv.Value) []string {
 			// TS only accumulates args for translatable held-back calls;
 			// an untranslatable dropped call falls back to "{}" at close.
 			if tool.translate != nil && argsOK {
-				tool.args += args
+				tool.args.WriteString(args)
 			}
 			if tool.dropped || !argsOK || args == "" {
 				continue
@@ -606,10 +606,10 @@ func (e *AnthropicEncoder) Finish() []string {
 		id := toolIDOr(tool.id, ti)
 		var call *TranslatedCall
 		if tool.translate != nil {
-			call = tool.translate(tool.args, strOr(id, ""))
+			call = tool.translate(tool.args.String(), strOr(id, ""))
 		}
 		if call == nil && e.tools.Any() {
-			args := tool.args
+			args := tool.args.String()
 			if args == "" {
 				args = "{}"
 			}
@@ -646,9 +646,9 @@ func (e *AnthropicEncoder) Finish() []string {
 		}
 	}
 	// reasoning-only reply: fold the thinking text into a text block too
-	if !e.sawText && len(e.toolCalls) == 0 && e.thinkingBuffer != "" {
+	if !e.sawText && len(e.toolCalls) == 0 && e.thinkingBuffer.Len() > 0 {
 		out = append(out, e.ensureOpen("text", obj(mem("type", str("text")), mem("text", str(""))))...)
-		out = append(out, e.deltaFrame(obj(mem("type", str("text_delta")), mem("text", str(e.thinkingBuffer)))))
+		out = append(out, e.deltaFrame(obj(mem("type", str("text_delta")), mem("text", str(e.thinkingBuffer.String())))))
 	}
 	out = append(out, e.closeOpen()...)
 	stopReason := e.stopReason
@@ -751,7 +751,7 @@ type respStreamCall struct {
 	itemID      string
 	callID      string
 	name        string
-	args        string
+	args        strings.Builder
 	outputIndex int
 	dropped     bool
 	translate   Translator
@@ -766,7 +766,7 @@ type respStreamItem struct {
 type respTextItem struct {
 	id          string
 	outputIndex int
-	text        string
+	text        strings.Builder
 	closed      bool
 }
 
@@ -869,7 +869,7 @@ func (e *ResponsesEncoder) Push(chunk jsonv.Value) []string {
 				mem("part", obj(mem("type", str("summary_text")), mem("text", str("")))),
 			)))
 		}
-		e.reasoning.text += reasoningDelta
+		e.reasoning.text.WriteString(reasoningDelta)
 		out = append(out, responsesEventFrame("response.reasoning_summary_text.delta", obj(
 			mem("item_id", str(e.reasoning.id)),
 			mem("output_index", jsonv.Int(int64(e.reasoning.outputIndex))),
@@ -932,7 +932,7 @@ func (e *ResponsesEncoder) Push(chunk jsonv.Value) []string {
 				}
 			}
 			if argDelta, ok := get(get(tc, "function"), "arguments").AsString(); ok && argDelta != "" {
-				call.args += argDelta
+				call.args.WriteString(argDelta)
 				if !call.dropped {
 					out = append(out, responsesEventFrame("response.function_call_arguments.delta", obj(
 						mem("item_id", str(call.itemID)),
@@ -961,10 +961,10 @@ func (e *ResponsesEncoder) Finish() []string {
 		}
 		var translated *TranslatedCall
 		if call.translate != nil {
-			translated = call.translate(call.args, call.callID)
+			translated = call.translate(call.args.String(), call.callID)
 		}
 		if translated == nil && e.tools.Any() {
-			args := call.args
+			args := call.args.String()
 			if args == "" {
 				args = "{}"
 			}
@@ -974,7 +974,8 @@ func (e *ResponsesEncoder) Finish() []string {
 			continue
 		}
 		call.name = translated.Name
-		call.args = translated.Arguments
+		call.args.Reset()
+		call.args.WriteString(translated.Arguments)
 		call.dropped = false
 		call.bridged = true
 	}
@@ -988,7 +989,7 @@ func (e *ResponsesEncoder) Finish() []string {
 		// reasoning-only reply folds into an (empty or reasoning) message
 		fold := ""
 		if len(e.calls) == 0 && e.reasoning != nil {
-			fold = e.reasoning.text
+			fold = e.reasoning.text.String()
 		}
 		out = append(out, e.closeReasoning()...)
 		out = append(out, e.appendText(fold)...)
@@ -1015,11 +1016,11 @@ func (e *ResponsesEncoder) Finish() []string {
 		out = append(out, responsesEventFrame("response.function_call_arguments.delta", obj(
 			mem("item_id", str(call.itemID)),
 			mem("output_index", jsonv.Int(int64(call.outputIndex))),
-			mem("delta", str(call.args)),
+			mem("delta", str(call.args.String())),
 		)))
 	}
 	for _, call := range visibleCalls {
-		args := call.args
+		args := call.args.String()
 		if args == "" {
 			args = "{}"
 		}
@@ -1150,7 +1151,7 @@ func (e *ResponsesEncoder) appendText(text string) []string {
 		)))
 	}
 	if text != "" {
-		e.message.text += text
+		e.message.text.WriteString(text)
 		out = append(out, responsesEventFrame("response.output_text.delta", obj(
 			mem("item_id", str(e.message.id)),
 			mem("output_index", jsonv.Int(int64(e.message.outputIndex))),
@@ -1167,7 +1168,7 @@ func (e *ResponsesEncoder) closeMessage() []string {
 		return nil
 	}
 	m.closed = true
-	part := obj(mem("type", str("output_text")), mem("text", str(m.text)), mem("annotations", arr()))
+	part := obj(mem("type", str("output_text")), mem("text", str(m.text.String())), mem("annotations", arr()))
 	item := obj(
 		mem("id", str(m.id)),
 		mem("type", str("message")),
@@ -1181,7 +1182,7 @@ func (e *ResponsesEncoder) closeMessage() []string {
 			mem("item_id", str(m.id)),
 			mem("output_index", jsonv.Int(int64(m.outputIndex))),
 			mem("content_index", jsonv.Int(0)),
-			mem("text", str(m.text)),
+			mem("text", str(m.text.String())),
 		)),
 		responsesEventFrame("response.content_part.done", obj(
 			mem("output_index", jsonv.Int(int64(m.outputIndex))),
@@ -1202,7 +1203,7 @@ func (e *ResponsesEncoder) closeReasoning() []string {
 		return nil
 	}
 	r.closed = true
-	part := obj(mem("type", str("summary_text")), mem("text", str(r.text)))
+	part := obj(mem("type", str("summary_text")), mem("text", str(r.text.String())))
 	item := obj(
 		mem("id", str(r.id)),
 		mem("type", str("reasoning")),
@@ -1214,7 +1215,7 @@ func (e *ResponsesEncoder) closeReasoning() []string {
 			mem("item_id", str(r.id)),
 			mem("output_index", jsonv.Int(int64(r.outputIndex))),
 			mem("summary_index", jsonv.Int(0)),
-			mem("text", str(r.text)),
+			mem("text", str(r.text.String())),
 		)),
 		responsesEventFrame("response.reasoning_summary_part.done", obj(
 			mem("output_index", jsonv.Int(int64(r.outputIndex))),

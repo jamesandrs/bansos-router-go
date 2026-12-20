@@ -35,7 +35,7 @@ type bridgedChatCall struct {
 	id        string
 	hasID     bool
 	name      string
-	args      string
+	args      strings.Builder
 	translate Translator
 }
 
@@ -68,9 +68,10 @@ func (f *ChatToolCallFilter) flushBridged() string {
 			id = fmt.Sprintf("call_%s_%s", label,
 				strconv.FormatInt(time.Now().UnixMilli(), 36))
 		}
-		call := b.translate(b.args, id)
-		fn := map[string]any{"name": b.name, "arguments": b.args}
-		if b.args == "" {
+		args := b.args.String()
+		call := b.translate(args, id)
+		fn := map[string]any{"name": b.name, "arguments": args}
+		if args == "" {
 			fn["arguments"] = "{}"
 		}
 		if call != nil {
@@ -145,6 +146,16 @@ func (f *ChatToolCallFilter) RewriteFrame(frame string) string {
 	if payload == "" {
 		return frame
 	}
+	// Fast path: a plain content/reasoning delta needs no filtering.
+	// Only tool_calls frames and finish frames can change anything
+	// (bridged flush, finish_reason rewrite); envelope capture only
+	// matters once a bridged call exists, which requires a parsed
+	// tool_calls frame first. False positives just parse as before.
+	if !strings.Contains(payload, `"tool_calls"`) &&
+		!strings.Contains(payload, `"finish_reason":"`) &&
+		!strings.Contains(payload, `"finish_reason": "`) {
+		return frame
+	}
 	var root map[string]any
 	if json.Unmarshal([]byte(payload), &root) != nil || root == nil {
 		return frame
@@ -208,7 +219,7 @@ func (f *ChatToolCallFilter) RewriteFrame(frame string) string {
 				}
 				if b := f.bridged[index]; b != nil && fn != nil {
 					if args, ok := fn["arguments"].(string); ok {
-						b.args += args
+						b.args.WriteString(args)
 					}
 				}
 				if keep, seen := f.verdict[index]; !seen || keep {

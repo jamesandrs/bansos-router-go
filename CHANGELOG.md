@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Go performance pass: native rate limiter (was quadratic under load:
+  367 -> 9,309 rps on `/v1/models` at 50 workers), direct
+  jsonv<->map converters + tools-only caller-tool extraction (chat
+  TTFT vs local mock 14.0 -> 5.5 ms on a 179 KB history), hand-rolled
+  JSON string encoder, stream delta fast paths, Builder accumulators,
+  activity ring/fd fixes, models.dev envelope decode, CA dedupe +
+  lazy install, upstream idle-pool tuning. Benchmarks re-measured
+  against the original (npm + Bun) in `docs/benchmarks.md`.
+
 - omp extension fixed: it still spawned the TypeScript original's `bansos`
   binary, so the daemon never auto-started. It now spawns `bansos-go`,
   retries daemon + catalog loading with backoff (30 s at load, then

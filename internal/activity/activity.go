@@ -195,6 +195,8 @@ type Store struct {
 	nextID       int64
 	nextFlightID int64
 	rollupTimer  *time.Timer
+	appendFile   *os.File // cached events-<month>.jsonl append handle
+	appendMonth  string
 }
 
 // New opens the store rooted at dir (config.Dir()): ensures the directory,
@@ -421,17 +423,29 @@ func (s *Store) appendEvent(event Event) {
 	if err != nil {
 		return
 	}
-	// a failed append only loses history detail; the rollup has the event
-	if err := os.MkdirAll(s.activityDir, 0o755); err != nil {
-		return
+	// a failed append only loses history detail; the rollup has the event.
+	// Cache the append handle per month: MkdirAll+Open+Close per event
+	// serialized every chat request behind 3-5 syscalls under s.mu.
+	month := monthKeyOf(event.Timestamp)
+	if s.appendFile == nil || s.appendMonth != month {
+		if s.appendFile != nil {
+			_ = s.appendFile.Close()
+			s.appendFile = nil
+		}
+		if err := os.MkdirAll(s.activityDir, 0o755); err != nil {
+			return
+		}
+		f, err := os.OpenFile(s.eventsFile(month),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		s.appendFile, s.appendMonth = f, month
 	}
-	f, err := os.OpenFile(s.eventsFile(monthKeyOf(event.Timestamp)),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
+	if _, err := s.appendFile.Write(append(line, '\n')); err != nil {
+		_ = s.appendFile.Close()
+		s.appendFile = nil
 	}
-	_, _ = f.Write(append(line, '\n'))
-	_ = f.Close()
 }
 
 func (s *Store) addToRollup(event Event) {
@@ -575,7 +589,9 @@ func (s *Store) Record(input Input) {
 	}
 	s.nextID++
 	s.recent = append(s.recent, event)
-	if len(s.recent) > recentCap {
+	if len(s.recent) > 2*recentCap {
+		// amortized trim: copying the whole ring per Record once full
+		// was the largest per-request allocation (~368KB)
 		s.recent = append([]Event{}, s.recent[len(s.recent)-recentCap:]...)
 	}
 	s.addToRollup(event)
@@ -624,29 +640,20 @@ func (s *Store) GetEvents(limit int, window string) []Event {
 	if limit <= 0 {
 		return []Event{}
 	}
+	// newest-first, copying at most limit events (was: copy whole ring)
 	local := []Event{}
-	for _, e := range s.recent {
-		if e.Timestamp >= start {
-			local = append(local, e)
+	for i := len(s.recent) - 1; i >= 0 && len(local) < limit; i-- {
+		if s.recent[i].Timestamp >= start {
+			local = append(local, s.recent[i])
 		}
-	}
-	reversedTail := func(events []Event) []Event {
-		if len(events) > limit {
-			events = events[len(events)-limit:]
-		}
-		out := make([]Event, len(events))
-		for i, e := range events {
-			out[len(events)-1-i] = e
-		}
-		return out
 	}
 	if len(local) >= limit || len(s.recent) < recentCap {
-		return reversedTail(local)
+		return local
 	}
 	// the window reaches past the ring: fill the rest from the month files
 	oldest := s.recent[0]
 	rest := s.readFromDisk(limit-len(local), start, oldest.ID)
-	return append(rest, reversedTail(local)...)
+	return append(rest, local...)
 }
 
 // GetAllEvents returns every persisted event, oldest first (backup export).

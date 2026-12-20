@@ -193,10 +193,7 @@ func New(opts Options) *Server {
 			limit = n
 		}
 	}
-	s.limiter, _ = ratelimit.NewRateLimiter(jsonv.Object(
-		jsonv.Member{Key: "limit", Value: jsonv.Int(int64(limit))},
-		jsonv.Member{Key: "windowMs", Value: jsonv.Int(60_000)},
-	))
+	s.limiter = ratelimit.New(limit, 60_000)
 	return s
 }
 
@@ -508,9 +505,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		bucket = "api"
 	}
 	key := bucket + ":" + peerIP(r)
-	if ok, _ := s.limiter.Check(key, jsonv.Undefined()); !ok {
-		ms, _ := s.limiter.RetryAfterMs(key, jsonv.Undefined())
-		retry := int(math.Max(1, math.Ceil(ms/1000)))
+	if !s.limiter.Check(key) {
+		ms := s.limiter.RetryAfterMs(key)
+		retry := int(math.Max(1, math.Ceil(float64(ms)/1000)))
 		s.logWarn("rate limit exceeded", map[string]any{"ip": peerIP(r), "bucket": bucket})
 		s.sendJSON(w, r, 429, errBody("rate limit exceeded"),
 			map[string]string{"Retry-After": strconv.Itoa(retry)})
@@ -612,7 +609,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.sendJSON(w, r, 200, map[string]any{
 		"status":            "ok",
 		"uptimeSeconds":     int(time.Since(s.startedAt).Seconds()),
-		"modelCount":        len(cat.ServableModels()),
+		"modelCount":        cat.ServableCount(),
 		"catalogReady":      cat.Ready(),
 		"catalogRefreshing": cat.Refreshing(),
 		"relay":             map[string]any{"enabled": relay.Enabled, "url": relay.URL},
@@ -652,7 +649,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	report := s.Catalog().Refresh(r.Context())
 	s.sendJSON(w, r, 200, map[string]any{
-		"refreshed": true, "modelCount": len(s.Catalog().ServableModels()),
+		"refreshed": true, "modelCount": s.Catalog().ServableCount(),
 		"alive": report.Alive}, nil)
 }
 

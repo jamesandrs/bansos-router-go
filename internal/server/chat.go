@@ -27,19 +27,17 @@ import (
 
 // ---- jsonv <-> map bridges ----
 
-func toJSONV(v any) jsonv.Value {
-	data, _ := json.Marshal(v)
-	out, err := jsonv.Parse(data)
-	if err != nil {
-		return jsonv.Null()
-	}
-	return out
-}
+// Direct converters: the marshal+parse round trip re-serialized the
+// whole chat history several times per request.
+func toJSONV(v any) jsonv.Value { return jsonv.FromAny(v) }
 
-func fromJSONV(v jsonv.Value) any {
-	var out any
-	_ = json.Unmarshal([]byte(v.String()), &out)
-	return out
+func fromJSONV(v jsonv.Value) any { return v.ToAny() }
+
+// callerTools reads only the tools member: converting the whole body
+// (history included) just to find declared tools was pure waste.
+func callerTools(body map[string]any) *protocols.CallerTools {
+	return protocols.CallerToolsFromBody(jsonv.Object(
+		jsonv.Member{Key: "tools", Value: toJSONV(body["tools"])}))
 }
 
 func mapFromJSONV(v jsonv.Value) map[string]any {
@@ -350,7 +348,7 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
-		buf := make([]byte, 4096)
+		buf := make([]byte, 32768)
 		for {
 			n, err := r.Read(buf)
 			var data []byte
@@ -371,7 +369,7 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 	}()
 
 	var frame strings.Builder
-	var buf string // bytes not yet terminated by '\n'
+	var buf []byte // bytes not yet terminated by '\n'
 	finished := false
 
 	// emitLine folds one complete line into the current frame.
@@ -401,8 +399,8 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 		return false
 	}
 	partialDone := func() bool {
-		t := strings.TrimRight(buf, "\r")
-		return t == "data: [DONE]" || t == "data:[DONE]"
+		t := bytes.TrimRight(buf, "\r")
+		return string(t) == "data: [DONE]" || string(t) == "data:[DONE]"
 	}
 
 	var idle *time.Timer
@@ -415,7 +413,7 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 		if partialDone() {
 			idle = time.NewTimer(200 * time.Millisecond)
 			idleC = idle.C
-		} else if finished || strings.Contains(buf, `"finish_reason":"`) || strings.Contains(buf, `"finish_reason": "`) {
+		} else if finished || bytes.Contains(buf, []byte(`"finish_reason":"`)) || bytes.Contains(buf, []byte(`"finish_reason": "`)) {
 			// Upstream sent finish_reason but no [DONE]/EOF and
 			// keeps connection open: end after brief idle
 			// (usage frame, if any, arrives immediately).
@@ -433,12 +431,12 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 		select {
 		case <-idleC:
 			if partialDone() {
-				frame.WriteString(strings.TrimRight(buf, "\r"))
+				frame.Write(bytes.TrimRight(buf, "\r"))
 				frame.WriteString("\n")
 				fn(frame.String())
 			} else {
-				if buf != "" {
-					frame.WriteString(strings.TrimRight(buf, "\r"))
+				if len(buf) > 0 {
+					frame.Write(bytes.TrimRight(buf, "\r"))
 					frame.WriteString("\n")
 				}
 				if frame.Len() > 0 {
@@ -448,25 +446,28 @@ func readFrames(r io.Reader, fn func(frame string) bool) error {
 			return nil
 		case c := <-ch:
 			if len(c.data) > 0 {
-				buf += string(c.data)
+				buf = append(buf, c.data...)
 				for {
-					i := strings.IndexByte(buf, '\n')
+					i := bytes.IndexByte(buf, '\n')
 					if i < 0 {
 						break
 					}
-					line := buf[:i]
+					line := string(buf[:i])
 					buf = buf[i+1:]
 					if emitLine(line) {
 						return nil
 					}
 				}
+				if len(buf) == 0 {
+					buf = buf[:0]
+				}
 				armIdle()
 			}
 			if c.err != nil {
-				if buf != "" {
-					frame.WriteString(strings.TrimRight(buf, "\r"))
+				if len(buf) > 0 {
+					frame.Write(bytes.TrimRight(buf, "\r"))
 					frame.WriteString("\n")
-					buf = ""
+					buf = buf[:0]
 				}
 				if frame.Len() > 0 {
 					fn(frame.String())
@@ -630,7 +631,10 @@ func streamToChatResponse(res *http.Response, modelID string, tools *protocols.C
 	finish := "stop"
 	var usage any
 	streamErr := ""
-	type call struct{ id, name, args string }
+	type call struct {
+		id, name string
+		args     strings.Builder
+	}
 	calls := map[int]*call{}
 	_ = readFrames(bytes.NewReader(text), func(frame string) bool {
 		data, ok := frameData(frame)
@@ -684,7 +688,7 @@ func streamToChatResponse(res *http.Response, modelID string, tools *protocols.C
 					slot.name = n
 				}
 				if a, ok := fn["arguments"].(string); ok {
-					slot.args += a
+					slot.args.WriteString(a)
 				}
 			}
 		}
@@ -705,7 +709,7 @@ func streamToChatResponse(res *http.Response, modelID string, tools *protocols.C
 		if id == "" {
 			id = fmt.Sprintf("call_%d", time.Now().UnixNano()%1_000_000_000)
 		}
-		args := c.args
+		args := c.args.String()
 		if args == "" {
 			args = "{}"
 		}
@@ -716,7 +720,7 @@ func streamToChatResponse(res *http.Response, modelID string, tools *protocols.C
 				fn = &protocols.TranslatedCall{Name: c.name, Arguments: args}
 			}
 		} else if bridge := tools.Bridge(c.name); bridge != nil {
-			fn = bridge(c.args, id)
+			fn = bridge(args, id)
 		}
 		if fn == nil {
 			continue
@@ -874,7 +878,7 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		}
 	}
 
-	callerTools := protocols.CallerToolsFromBody(toJSONV(body))
+	callerTools := callerTools(body)
 	relayState := loadRelayState()
 	send := func(outURL string, headers http.Header, payload []byte, variant int, fresh bool) (*http.Response, error) {
 		if err := currentUp.Pace(ctx, current); err != nil {
@@ -1297,17 +1301,14 @@ func (s *Server) readJSONBody(w http.ResponseWriter, r *http.Request) (map[strin
 		s.sendJSON(w, r, 413, errBody("request body too large"), nil)
 		return nil, nil, false
 	}
-	var body map[string]any
-	if json.Unmarshal(data, &body) != nil || body == nil {
-		// distinguish invalid JSON from a non-object: protocols report the latter
-		var anyV any
-		if json.Unmarshal(data, &anyV) != nil {
-			s.sendJSON(w, r, 400, errBody("invalid JSON body"), nil)
-			return nil, nil, false
-		}
-		body = map[string]any{}
+	// Callers discard the decoded map and re-parse raw as jsonv;
+	// validity is all this needs to establish (json.Valid allocates
+	// nothing, a full Unmarshal built the whole history tree).
+	if !json.Valid(data) {
+		s.sendJSON(w, r, 400, errBody("invalid JSON body"), nil)
+		return nil, nil, false
 	}
-	return body, data, true
+	return nil, data, true
 }
 
 func (s *Server) sendForwardError(w http.ResponseWriter, r *http.Request, fe *forwardError) {
@@ -1390,6 +1391,17 @@ type chatFoldState struct {
 func (st *chatFoldState) inspect(frame string) (finished bool) {
 	data, ok := frameData(frame)
 	if !ok || data == "[DONE]" {
+		return false
+	}
+	// Fast path: plain content delta. Envelope/usage/finish/reasoning
+	// all absent by substring gate, so the only state change is
+	// sawContent. Anything ambiguous falls through to the full parse.
+	if strings.Contains(data, `"content":"`) && !strings.Contains(data, `"content":""`) &&
+		!strings.Contains(data, "reasoning") && !strings.Contains(data, `"tool_calls"`) &&
+		!strings.Contains(data, `"usage"`) &&
+		!strings.Contains(data, `"finish_reason":"`) &&
+		!strings.Contains(data, `"finish_reason": "`) {
+		st.sawContent = true
 		return false
 	}
 	var v map[string]any
@@ -1701,7 +1713,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		return again.res
 	}
-	filter := protocols.NewChatToolCallFilter(protocols.CallerToolsFromBody(toJSONV(sanitized)))
+	filter := protocols.NewChatToolCallFilter(callerTools(sanitized))
 	st, failed := s.streamChatOut(w, r, result.res, current, filter, retry)
 	if r.Context().Err() != nil {
 		return
@@ -1852,7 +1864,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeSSEHead(w, r, 200)
-	tools := protocols.CallerToolsFromBody(toJSONV(sanitized))
+	tools := callerTools(sanitized)
 	encoder := protocols.NewResponsesEncoder(current.ID, tools)
 	startedEnc := false
 	failed := false
@@ -1988,7 +2000,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeSSEHead(w, r, result.res.StatusCode)
-	tools := protocols.CallerToolsFromBody(toJSONV(chatBody))
+	tools := callerTools(chatBody)
 	encoder := protocols.NewAnthropicEncoder(current.ID, tools)
 	startedEnc := false
 	failed := false

@@ -1,25 +1,40 @@
 # Benchmarks — bansos-router-go vs original [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) (npm + Bun)
 
-Measured 2026-12-19 on Muse's local machine, re-run and verified
-in-session. Go: released v0.1.0 binary via install.sh. Original:
-`npm i bansos-router` (0.6.5, per its docs) run under Bun 1.4.4
-(Bun required for Zen). Fresh `BANSOS_DIR`, loopback.
+Measured 2026-12-20 on Muse's local machine (1.5 shared CPUs, so
+absolute numbers are pessimistic; ratios are the point). Go: current
+`main` binary built with release flags. Original: `npm i bansos-router`
+(0.6.5, per its docs) run under Bun 1.4.4 (Bun required for Zen).
+Fresh `BANSOS_DIR`, loopback, 32-model catalog in this sandbox.
+Medians of 3 runs unless noted.
 
 | Metric | bansos-go (Go) | bansos-router (TS/Bun) |
 |---|---|---|
-| Install footprint | **12.5 MB single static binary**, no runtime | 0.96 MB `dist/` + Bun (~103 MB) or Node (~122 MB) runtime |
-| Cold start to `/health` (median of 3, incl. spawn) | **79 ms** (111/77/79) | 169 ms (752/167/169) |
-| `--version` (median of 20) | **21.0 ms** | 49.0 ms (Bun) |
-| Idle RSS (live catalog, after perf fix) | **27 MB** | 53 MB |
-| `GET /health` median / p95 (100 req) | **0.40 / 0.79 ms** | 0.49 / 1.15 ms |
-| `GET /v1/models` median / p95 (100 req) | 0.41 / 0.60 ms | 0.40 / 0.95 ms |
+| Install footprint | **12.8 MB single static binary**, no runtime | 1.1 MB package + Bun (~103 MB) or Node (~122 MB) runtime |
+| Cold start to `/health` (median of 3, incl. spawn) | **47 ms** | 124 ms |
+| `--version` (median of 20) | **7.9 ms** | 58 ms (Bun) |
+| Idle RSS (live catalog) | **19 MB** | 63 MB |
+| `GET /health` median / p95 (200 req) | **0.23 / 0.40 ms** | 0.32 / 0.66 ms |
+| `GET /v1/models` median / p95 (200 req) | **0.25 / 0.35 ms** | 0.40 / 0.58 ms |
+| `GET /v1/models` throughput, 50 workers, rate limit raised (Go loadgen, 10k req) | **9,309 rps** | 3,009 rps |
+| Chat overhead, 179 KB history, streaming 100 deltas vs local mock upstream (median of 15) | **TTFT 5.5 ms, total 8.3 ms** | not measured: original has no `localUpstreams` mock route |
 
-Honest read: Go wins on footprint, startup, and health-check latency;
-the TS/Bun daemon currently uses about half the idle memory and serves
-the cached model list faster. Go heap trace shows live heap growing to
-~52 MB during the initial catalog refresh and staying there — worth a
-look (models.dev index / catalog parsing retention) before claiming a
-memory win.
+The 2026-12-20 Go performance pass behind these numbers: native
+sliding-window rate limiter (the JS-ported one copied its whole hits
+slice per request under a mutex and collapsed to 367 rps / 122 ms
+median under the loadgen above), direct jsonv<->map converters
+instead of marshal+parse round trips of the whole chat history
+(chat TTFT 14.0 -> 5.5 ms on the mock), hand-rolled JSON string
+encoder (fuzz-diffed against encoding/json), stream fast paths for
+plain content deltas, `strings.Builder` accumulators, activity ring
+amortized trim + cached append handle, models.dev envelope decode
+(only `opencode.models`, no full-index DOM), CA bundle dedupe +
+lazy install (`--version` 34 -> 7.9 ms), upstream idle-pool tuning.
+
+Honest read: Go now wins every measured row, including concurrent
+throughput and idle memory. Remaining known costs, not yet done:
+Zen requests still do a fresh TCP+TLS handshake per attempt (no
+connection pooling — needs on-device 429-rate A/B before changing),
+and the chat body still crosses representations more than once.
 
 ## Differences vs the original upstream ([ihsan-ramadhan/bansos-router](https://github.com/ihsan-ramadhan/bansos-router))
 

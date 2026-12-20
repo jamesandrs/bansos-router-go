@@ -55,13 +55,25 @@ func Install() {
 		pool = x509.NewCertPool()
 	}
 	loaded := false
+	seen := map[string]bool{}
 	for _, f := range candidateFiles() {
+		if seen[f] {
+			continue // $PREFIX/... and the hardcoded Termux path are one file
+		}
+		seen[f] = true
 		if pem, err := os.ReadFile(f); err == nil && pool.AppendCertsFromPEM(pem) {
 			loaded = true
+			break // candidate bundles are the same Mozilla set; first wins
 		}
 	}
-	// Android system store: directory of hashed PEM files.
-	for _, dir := range []string{"/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts", os.Getenv("SSL_CERT_DIR")} {
+	// Android system store: directory of hashed PEM files. Fallback only:
+	// ~140 files x 2 dirs re-parsed (and duplicated in the pool) even when
+	// a Termux bundle already loaded.
+	androidDirs := []string{"/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts", os.Getenv("SSL_CERT_DIR")}
+	if loaded {
+		androidDirs = []string{os.Getenv("SSL_CERT_DIR")}
+	}
+	for _, dir := range androidDirs {
 		if dir == "" {
 			continue
 		}
@@ -84,6 +96,11 @@ func Install() {
 		rootPool = pool
 	}
 	clone.DialContext = DialContext
+	// Default pool is 2 idle conns/host with 90s timeout: parallel
+	// subagent bursts and >90s gaps paid full re-dial+TLS per request.
+	clone.MaxIdleConns = 64
+	clone.MaxIdleConnsPerHost = 16
+	clone.IdleConnTimeout = 5 * time.Minute
 	// Node fetch (TS daemon) speaks HTTP/1.1; Go's HTTP/2 fingerprint
 	// trips the Zen free-tier gate into FreeUsageLimitError 429s.
 	clone.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}

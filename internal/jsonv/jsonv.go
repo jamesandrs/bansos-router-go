@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 type Kind int
@@ -183,13 +184,67 @@ func (v Value) Append(dst []byte) []byte {
 	return dst
 }
 
+// appendString is encoding/json with SetEscapeHTML(false), hand-rolled:
+// the Encoder+Buffer per string/node was tens of thousands of tiny
+// allocations on a large chat body. Byte-identical output (fuzz-diffed
+// in tests): escapes ", \\, \n, \r, \t, other controls as \u00XX,
+// U+2028/U+2029, and invalid UTF-8 as \ufffd.
 func appendString(dst []byte, s string) []byte {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(s)
-	out := buf.Bytes()
-	return append(dst, out[:len(out)-1]...)
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < 0x80 {
+			if b >= 0x20 && b != '"' && b != '\\' {
+				i++
+				continue
+			}
+			dst = append(dst, s[start:i]...)
+			switch b {
+			case '"', '\\':
+				dst = append(dst, '\\', b)
+			case '\n':
+				dst = append(dst, '\\', 'n')
+			case '\r':
+				dst = append(dst, '\\', 'r')
+			case '\t':
+				dst = append(dst, '\\', 't')
+			case '\b':
+				dst = append(dst, '\\', 'b')
+			case '\f':
+				dst = append(dst, '\\', 'f')
+			default:
+				dst = append(dst, '\\', 'u', '0', '0', hexDigit(b>>4), hexDigit(b&0xf))
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			dst = append(dst, s[start:i]...)
+			dst = append(dst, 0xef, 0xbf, 0xbd) // literal U+FFFD, as encoding/json emits
+			i++
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			dst = append(dst, s[start:i]...)
+			dst = append(dst, '\\', 'u', '2', '0', '2', hexDigit(byte(r&0xf)))
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	dst = append(dst, s[start:]...)
+	return append(dst, '"')
+}
+
+func hexDigit(n byte) byte {
+	if n < 10 {
+		return '0' + n
+	}
+	return 'a' + n - 10
 }
 
 func Parse(data []byte) (Value, error) {

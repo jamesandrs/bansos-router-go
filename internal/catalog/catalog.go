@@ -143,6 +143,25 @@ func (c *Catalog) ServableModels() []upstreams.ModelDef {
 	return out
 }
 
+// ServableCount is len(ServableModels()) without copying the catalog:
+// /health is polled constantly and only needs the number.
+func (c *Catalog) ServableCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, id := range c.order {
+		m := c.byID[id]
+		upstreamID := m.Source
+		if u := c.bySource[m.Source]; u != nil {
+			upstreamID = u.ID()
+		}
+		if c.security.UpstreamAllowed(upstreamID) {
+			n++
+		}
+	}
+	return n
+}
+
 // Ready is false until the first live refresh finishes: before that the
 // catalog is only the pinned seed.
 func (c *Catalog) Ready() bool {
