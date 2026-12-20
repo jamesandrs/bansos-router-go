@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -358,6 +359,14 @@ func runDaemon(args []string) int {
 			}
 		}
 	}()
+	// BANSOS_CPUPROFILE=<path>: capture a CPU profile for PGO
+	// (default.pgo) or debugging; off unless set.
+	if profPath := os.Getenv("BANSOS_CPUPROFILE"); profPath != "" {
+		if pf, err := os.Create(profPath); err == nil {
+			_ = pprof.StartCPUProfile(pf)
+			defer func() { pprof.StopCPUProfile(); _ = pf.Close() }()
+		}
+	}
 	httpSrv := &http.Server{Handler: srv.Handler()}
 	sig := make(chan os.Signal, 2)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

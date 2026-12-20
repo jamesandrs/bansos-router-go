@@ -1,6 +1,11 @@
 # GoReleaser: tag-triggered only (see docs/workflows-draft/release.yml).
 # Dashboard is rebuilt with Bun before this runs (ui-dist embedded).
 version: 2
+# PGO: profile is committed base64 (snapshot tooling is UTF-8 only);
+# decode before builds so `go build` picks up default.pgo automatically.
+before:
+  hooks:
+    - sh -c "base64 -d cmd/bansos-go/default.pgo.b64 > cmd/bansos-go/default.pgo"
 project_name: bansos-go
 builds:
   - id: bansos-go

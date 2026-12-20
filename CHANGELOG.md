@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Release compile optimization: `-trimpath -buildvcs=false`, PGO
+  (`cmd/bansos-go/default.pgo.b64`, decoded by a GoReleaser before-hook;
+  refresh via `BANSOS_CPUPROFILE=<path>` under real load), harness SVG
+  icons optimized (metadata stripped, ~15 KB smaller embedded payload),
+  extension bundle minified and built with Bun (esbuild/npm dropped,
+  `bun check` for types), Go toolchain 1.27.5.
+
 - Go performance pass: native rate limiter (was quadratic under load:
   367 -> 9,309 rps on `/v1/models` at 50 workers), direct
   jsonv<->map converters + tools-only caller-tool extraction (chat
