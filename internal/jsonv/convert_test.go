@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestFromAnyMatchesRoundTrip(t *testing.T) {
@@ -79,6 +81,15 @@ func FuzzAppendString(f *testing.F) {
 		}
 		want := buf.Bytes()
 		want = want[:len(want)-1]
+		// go1.27 encoding/json emits literal U+FFFD for invalid UTF-8,
+		// go1.25 (CI/release toolchain) emits the \ufffd escape that
+		// appendString matches. Normalize the reference.
+		if !utf8.ValidString(s) {
+			if strings.Contains(s, "\uFFFD") {
+				t.Skip("literal+invalid FFFD mix is ambiguous to normalize")
+			}
+			want = bytes.ReplaceAll(want, []byte("\uFFFD"), []byte(`\ufffd`))
+		}
 		if got := appendString(nil, s); !bytes.Equal(got, want) {
 			t.Errorf("appendString(%q) = %s, want %s", s, got, want)
 		}

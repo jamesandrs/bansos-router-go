@@ -222,7 +222,7 @@ func appendString(dst []byte, s string) []byte {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
 			dst = append(dst, s[start:i]...)
-			dst = append(dst, 0xef, 0xbf, 0xbd) // literal U+FFFD, as encoding/json emits
+			dst = append(dst, '\\', 'u', 'f', 'f', 'f', 'd') // encoding/json (go1.25) escape form
 			i++
 			start = i
 			continue
