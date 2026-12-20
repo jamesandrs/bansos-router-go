@@ -93,4 +93,9 @@ flat apt/pacman indices, all published as release assets together
 (`releases/latest/download`). GitHub Pages hosts only the installer
 landing page + `install.sh` (`pages.yml`). The workflow can also be
 dispatched manually with an existing tag's version to re-publish.
-Installer and docs use `apt`, not `pkg`.
+Installer and docs use `apt`, not `pkg`. Before tagging, bump the
+plugin version to match (`EXTENSION_VERSION` in
+`extensions/pi/src/index.ts` + `extensions/pi/package.json`) —
+the update notice compares it against the latest release, and
+`omp plugin upgrade` installs whatever version the marketplace
+tree declares.
