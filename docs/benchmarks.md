@@ -1,22 +1,23 @@
 # Benchmarks — bansos-router-go vs original [bansos-router](https://github.com/ihsan-ramadhan/bansos-router) (npm + Bun)
 
 Measured 2026-12-20 on Muse's local machine (1.5 shared CPUs, so
-absolute numbers are pessimistic; ratios are the point). Go: current
-`main` binary built with release flags. Original: `npm i bansos-router`
+absolute numbers are pessimistic and vary run to run; ratios are the
+point). Go: released **v0.1.1** linux/amd64 tarball from GitHub
+Releases (Go 1.27.5, PGO + trimpath). Original: `npm i bansos-router`
 (0.6.5, per its docs) run under Bun 1.4.4 (Bun required for Zen).
 Fresh `BANSOS_DIR`, loopback, 32-model catalog in this sandbox.
 Medians of 3 runs unless noted.
 
 | Metric | bansos-go (Go) | bansos-router (TS/Bun) |
 |---|---|---|
-| Install footprint | **12.8 MB single static binary**, no runtime | 1.1 MB package + Bun (~103 MB) or Node (~122 MB) runtime |
-| Cold start to `/health` (median of 3, incl. spawn) | **47 ms** | 124 ms |
-| `--version` (median of 20) | **7.9 ms** | 58 ms (Bun) |
-| Idle RSS (live catalog) | **19 MB** | 63 MB |
-| `GET /health` median / p95 (200 req) | **0.23 / 0.40 ms** | 0.32 / 0.66 ms |
-| `GET /v1/models` median / p95 (200 req) | **0.25 / 0.35 ms** | 0.40 / 0.58 ms |
-| `GET /v1/models` throughput, 50 workers, rate limit raised (Go loadgen, 10k req) | **9,309 rps** | 3,009 rps |
-| Chat overhead, 179 KB history, streaming 100 deltas vs local mock upstream (median of 15) | **TTFT 5.5 ms, total 8.3 ms** | not measured: original has no `localUpstreams` mock route |
+| Install footprint | **12.9 MB single static binary**, no runtime | 1.1 MB package + Bun (~103 MB) or Node (~122 MB) runtime |
+| Cold start to `/health` (median of 3, incl. spawn) | **51 ms** | 112 ms |
+| `--version` (median of 20) | **7.7 ms** | 58 ms (Bun) |
+| Idle RSS (live catalog) | **17 MB** | 66 MB |
+| `GET /health` median / p95 (200 req) | **0.27 / 0.46 ms** | 0.40 / 0.76 ms |
+| `GET /v1/models` median / p95 (200 req) | **0.27 / 0.46 ms** | 0.35 / 0.61 ms |
+| `GET /v1/models` throughput, 50 workers, rate limit raised (Go loadgen, 10k req) | **9,099 rps** | 6,250 rps |
+| Chat overhead, 179 KB history, streaming 100 deltas vs local mock upstream (median of 15, measured on main = v0.1.1 code) | **TTFT 5.5 ms, total 8.3 ms** | not measured: original has no `localUpstreams` mock route |
 
 The 2026-12-20 Go performance pass behind these numbers: native
 sliding-window rate limiter (the JS-ported one copied its whole hits
