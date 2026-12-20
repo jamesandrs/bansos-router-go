@@ -55,7 +55,7 @@ indices), `docs/go-anything/` (port records).
 ```bash
 cd extensions/pi
 bun install
-bun run build       # esbuild bundle to dist/index.js
+bun run build       # bun build bundle to dist/index.js
 bun run typecheck   # tsc --noEmit
 ```
 
