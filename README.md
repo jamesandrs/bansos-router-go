@@ -160,11 +160,15 @@ version. Autostart is supported on Linux (systemd user unit), macOS
 (launchd), and Windows (startup folder); **Android/Termux has no autostart**
 — start `bansos-go` manually in your Termux session.
 
-## Benchmarks & differences vs the TS fork
+## Benchmarks & differences vs the original
 
-Measured locally (Go vs TS/Bun, fresh config, loopback): cold start
-79ms vs 169ms, `--version` 21.0ms vs 49.0ms, 12.5MB single binary vs
-dist + ~103MB Bun runtime; Go wins idle RSS after perf fix (27MB vs 53MB), `/v1/models` tied 0.41 vs 0.40ms. Full table, method, and the
+Measured locally 2026-12-20, released v0.1.1 vs original
+[bansos-router](https://github.com/ihsan-ramadhan/bansos-router)
+0.6.5 (npm + Bun, fresh config, loopback, medians of 3): cold start
+51ms vs 112ms, `--version` 7.7ms vs 58ms, 12.9MB single binary vs
+package + ~103MB Bun runtime, idle RSS 17MB vs 66MB,
+`/v1/models` 0.27ms vs 0.35ms median and 9,099 vs 6,250 rps at
+50 workers. Full table, method, and the
 differences list (runtime, distribution, Termux CA/DoH, Zen wire
 parity, plugins off by default, known limits):
 [docs/benchmarks.md](docs/benchmarks.md). Rate-limit analyses:
