@@ -6,6 +6,7 @@ import path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
   chooseModels,
+  ensureOmpProviderConfig,
   FETCH_TIMEOUT_MS,
   readCachedModels,
   shouldCacheModels,
@@ -51,7 +52,7 @@ let endpoint: DaemonEndpoint = { host: "127.0.0.1", port: DEFAULT_PORT };
 const baseUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/v1`;
 const healthUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/health`;
 const modelsUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/v1/models`;
-const EXTENSION_VERSION = "0.1.1";
+const EXTENSION_VERSION = "0.1.2";
 // the Go daemon binary; the TypeScript original's `bansos` is a different program
 const DAEMON_BIN = "bansos-go";
 
@@ -232,6 +233,7 @@ export default async function (pi: ExtensionAPI) {
   const register = (models: ModelItem[]) => {
     registeredEndpoint = endpoint;
     registeredCount = models.length;
+    ensureOmpProviderConfig(baseUrl(registeredEndpoint));
     pi.registerProvider("bansosr", {
       baseUrl: baseUrl(registeredEndpoint),
       apiKey: "bansos",

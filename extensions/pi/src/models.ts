@@ -85,3 +85,64 @@ export function chooseModels(live: ModelItem[], cached: ModelItem[], catalogRead
 export function shouldCacheModels(live: ModelItem[], cached: ModelItem[], catalogReady = true): boolean {
   return live.length > 0 && (catalogReady || live.length >= cached.length);
 }
+
+// omp sub-sessions (Agents architect, sub-agents) run with extensions
+// disabled, so a provider registered via pi.registerProvider does not
+// exist there and they fail with "No API key found for bansosr".
+// Persist the same provider into omp's models.yml (discovery pulls the
+// live model list from the daemon) so every session resolves it.
+// Managed block is marker-delimited and rewritten when the endpoint
+// changes; user content outside it is preserved.
+const OMP_BLOCK_START = "# >>> bansosr (managed by pi-bansos-router)";
+const OMP_BLOCK_END = "# <<< bansosr";
+
+export function ompAgentDir(): string {
+  return process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".omp", "agent");
+}
+
+export function ensureOmpProviderConfig(baseUrl: string, agentDir = ompAgentDir()): void {
+  try {
+    const yamlPath = path.join(agentDir, "models.yaml");
+    const file = fs.existsSync(yamlPath) ? yamlPath : path.join(agentDir, "models.yml");
+    const entry = (indent: string) =>
+      [
+        `${indent}${OMP_BLOCK_START}`,
+        `${indent}bansosr:`,
+        `${indent}  baseUrl: ${baseUrl}`,
+        `${indent}  apiKey: bansos`,
+        `${indent}  api: openai-responses`,
+        `${indent}  discovery:`,
+        `${indent}    type: openai-models-list`,
+        `${indent}${OMP_BLOCK_END}`,
+      ].join("\n");
+    let text = "";
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      // missing file: create below
+    }
+    if (text.includes(OMP_BLOCK_START)) {
+      const start = text.indexOf(OMP_BLOCK_START);
+      const lineStart = text.lastIndexOf("\n", start) + 1;
+      const indent = text.slice(lineStart, start);
+      const end = text.indexOf(OMP_BLOCK_END, start);
+      if (end === -1) return;
+      const lineEnd = text.indexOf("\n", end);
+      const next = text.slice(0, lineStart) + entry(indent) + (lineEnd === -1 ? "\n" : text.slice(lineEnd));
+      if (next !== text) fs.writeFileSync(file, next);
+      return;
+    }
+    if (/^\s*bansosr:/m.test(text)) return; // user-defined provider wins
+    fs.mkdirSync(agentDir, { recursive: true });
+    if (/^providers:\s*$/m.test(text)) {
+      const next = text.replace(/^providers:\s*$/m, `providers:\n${entry("  ")}`);
+      fs.writeFileSync(file, next);
+    } else if (text.trim() === "") {
+      fs.writeFileSync(file, `providers:\n${entry("  ")}\n`);
+    } else {
+      fs.writeFileSync(file, `${text.replace(/\n*$/, "\n")}providers:\n${entry("  ")}\n`);
+    }
+  } catch {
+    // read-only home: main-session registration still works
+  }
+}

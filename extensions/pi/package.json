@@ -1,6 +1,6 @@
 {
   "name": "pi-bansos-router",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "omp extension for bansos-router-go: free keyless coding models via local bansos-go daemon",
   "main": "dist/index.js",
   "type": "module",
