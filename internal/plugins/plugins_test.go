@@ -169,3 +169,80 @@ func TestInjectIntoPartsSystem(t *testing.T) {
 		t.Errorf("double injection into parts: %v", res2.Applied)
 	}
 }
+
+func TestRTKCategories(t *testing.T) {
+	pad := func(line string, n int) string { return strings.Repeat(line+"\n", n) }
+	cases := []struct {
+		name, text string
+		keep       []string
+		drop       []string
+	}{
+		{"git-status",
+			"On branch main\nChanges not staged for commit:\n  (use \"git add <file>...\" to update what will be committed)\n" + pad("\tmodified:   file.go", 300),
+			[]string{"On branch main", "modified:"}, []string{"use \"git add"}},
+		{"git-diff",
+			"diff --git a/x.go b/x.go\n--- a/x.go\n+++ b/x.go\n@@ -1,9 +1,9 @@\n" + pad(" context line here", 300) + "-old\n+new\n",
+			[]string{"diff --git", "-old", "+new", "context lines omitted"}, nil},
+		{"test",
+			"=== RUN   TestA\n" + pad("    log noise line", 400) + "--- FAIL: TestA (0.01s)\n    want 1 got 2\nFAIL\n",
+			[]string{"--- FAIL: TestA", "want 1 got 2"}, []string{"log noise line\n    log noise"}},
+		{"build",
+			pad("   Compiling crate-foo v1.0.0", 300) + "error[E0308]: mismatched types\n  --> src/main.rs:4:5\nerror: could not compile\n",
+			[]string{"error[E0308]", "could not compile"}, nil},
+		{"package",
+			pad("npm WARN deprecated foo@1.0.0: use bar", 300) + "added 42 packages in 3s\n",
+			[]string{"added 42 packages"}, nil},
+		{"listing",
+			"total 999\n" + pad("-rw-r--r-- 1 user user 123 Jan 1 00:00 file.txt", 400),
+			[]string{"total 999", "lines omitted"}, nil},
+		{"base64",
+			pad("some log output line here", 200) + strings.Repeat("QUJD", 100) + "\n",
+			[]string{"base64 blob"}, nil},
+		{"read-gutter",
+			func() string {
+				var b strings.Builder
+				for i := 1; i <= 400; i++ {
+					b.WriteString(strings.Repeat(" ", 3) + itoa(i) + "→code line content here\n")
+				}
+				return b.String()
+			}(),
+			[]string{"code line content"}, []string{"→code"}},
+	}
+	for _, c := range cases {
+		out := CompressToolText(c.text, "ultra")
+		if len(out) >= len(c.text) {
+			t.Errorf("%s: not compressed (%d >= %d)", c.name, len(out), len(c.text))
+		}
+		for _, k := range c.keep {
+			if !strings.Contains(out, k) {
+				t.Errorf("%s: lost %q", c.name, k)
+			}
+		}
+		for _, d := range c.drop {
+			if strings.Contains(out, d) {
+				t.Errorf("%s: kept noise %q", c.name, d)
+			}
+		}
+	}
+	// JSON and uncategorized errors stay intact
+	jsonText := `{"error": "` + strings.Repeat("x", 5000) + `"}`
+	if got := CompressToolText(jsonText, "ultra"); got != jsonText {
+		t.Error("JSON compressed")
+	}
+	errText := "panic: boom\n" + strings.Repeat("stack frame line\n", 400)
+	if got := CompressToolText(errText, "ultra"); got != errText {
+		t.Error("uncategorized error output compressed")
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	s := ""
+	for n > 0 {
+		s = string(rune('0'+n%10)) + s
+		n /= 10
+	}
+	return s
+}

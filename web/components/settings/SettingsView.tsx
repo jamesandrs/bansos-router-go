@@ -170,7 +170,7 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
     {
       key: "rtk",
       title: "RTK — compress tool output",
-      detail: "Shrinks oversized tool results (logs, listings, diffs) before the model reads them. Error output and JSON stay intact.",
+      detail: "Shrinks oversized tool results before the model reads them, category-aware like 9router RTK: git status/log/diff, build/test/package logs (failures kept verbatim), container/listing caps, base64 blobs, read gutters. JSON and uncategorized errors stay intact.",
       levels: ["Lite — only huge results, keep most", "Full — oversized results, head + tail", "Ultra — compress earlier, small head + tail"],
     },
     {
