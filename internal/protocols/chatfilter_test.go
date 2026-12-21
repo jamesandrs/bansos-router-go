@@ -3,6 +3,8 @@ package protocols
 import (
 	"strings"
 	"testing"
+
+	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 )
 
 func chatFrame(delta, finish string) string {
@@ -107,5 +109,19 @@ func TestChatToolCallFilterPassthrough(t *testing.T) {
 		if out := f.RewriteFrame(frame); out != frame {
 			t.Errorf("frame rewritten:\n in %q\nout %q", frame, out)
 		}
+	}
+}
+
+func TestChatToResponsesBodyPromptCacheKey(t *testing.T) {
+	chat, err := jsonv.Parse([]byte(`{"model":"m","stream":true,"prompt_cache_key":"ses_abc","messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := ChatToResponsesBody(chat, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"prompt_cache_key":"ses_abc"`) {
+		t.Errorf("prompt_cache_key dropped: %s", out.String())
 	}
 }

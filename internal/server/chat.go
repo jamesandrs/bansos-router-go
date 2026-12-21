@@ -966,6 +966,13 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		if transformed == nil {
 			transformed = attemptBody
 		}
+		if currentUp.ID() == "zen" && responsesWire {
+			// CLI Responses requests carry prompt_cache_key=<session>;
+			// rotation refreshes it with the new session below.
+			if session := headers.Get("x-opencode-session"); session != "" {
+				transformed["prompt_cache_key"] = session
+			}
+		}
 		encode := func(b map[string]any) []byte {
 			if responsesWire {
 				// feed caller-ordered bytes so jsonv preserves order
@@ -1045,10 +1052,19 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 					headers, zenVariant = upstreams.RotateZenFingerprint(headers)
 					zenFresh = true
 					zenRotations++
-					shaped := currentUp.RetryShape(transformed, current)
-					payload := shaped
-					if payload == nil {
-						payload = transformed
+					// Reshape only on the final rotation: earlier verdicts
+					// are about the session budget, and stripping caller
+					// tools there loses the turn for nothing.
+					payload := transformed
+					if zenRotations >= 3 {
+						if shaped := currentUp.RetryShape(transformed, current); shaped != nil {
+							payload = shaped
+						}
+					}
+					if responsesWire {
+						if session := headers.Get("x-opencode-session"); session != "" {
+							payload["prompt_cache_key"] = session
+						}
 					}
 					outbound = encode(payload)
 					s.logWarn("zen 429, rotated fingerprint and retrying",
@@ -1116,6 +1132,18 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 				headers, zenVariant = upstreams.RotateZenFingerprint(headers)
 				zenFresh = true
 				zenRotations++
+				payload := transformed
+				if zenRotations >= 3 {
+					if shaped := currentUp.RetryShape(transformed, current); shaped != nil {
+						payload = shaped
+					}
+				}
+				if responsesWire {
+					if session := headers.Get("x-opencode-session"); session != "" {
+						payload["prompt_cache_key"] = session
+					}
+				}
+				outbound = encode(payload)
 			}
 			zenVariantArg, zenFreshArg := 0, false
 			if currentUp.ID() == "zen" {

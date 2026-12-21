@@ -469,3 +469,53 @@ func TestZenTransformResponses(t *testing.T) {
 		t.Errorf("responses fingerprint tools = %+v", tools)
 	}
 }
+
+func TestZenTransformRetargetsAliasedHistoryAndChoice(t *testing.T) {
+	u := newZenUpstream(nil)
+	body := map[string]any{
+		"model": "big-pickle",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "hi"},
+			map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{
+				map[string]any{"id": "1", "type": "function",
+					"function": map[string]any{"name": "edit", "arguments": `{"file_path":"a.go"}`}},
+				map[string]any{"id": "2", "type": "function",
+					"function": map[string]any{"name": "read", "arguments": `{"file_path":"b.go"}`}},
+			}},
+		},
+		"tools": []any{
+			map[string]any{"type": "function", "function": map[string]any{
+				"name": "edit",
+				"parameters": map[string]any{"type": "object",
+					"properties": map[string]any{"file_path": map[string]any{"type": "string"}}},
+			}},
+			map[string]any{"type": "function", "function": map[string]any{
+				"name": "read",
+				"parameters": map[string]any{"type": "object",
+					"properties": map[string]any{"file_path": map[string]any{"type": "string"}},
+					"required":   []any{"file_path"}},
+			}},
+			map[string]any{"type": "function", "function": map[string]any{
+				"name": "my_tool", "parameters": map[string]any{"type": "object"},
+			}},
+		},
+		"tool_choice": map[string]any{"type": "function",
+			"function": map[string]any{"name": "my_tool"}},
+	}
+	out := u.TransformRequestBody(body, ModelDef{ID: "big-pickle", Source: "zen"})
+	messages := out["messages"].([]any)
+	assistant := asMap(messages[2])
+	calls := asSlice(assistant["tool_calls"])
+	editFn := asMap(asMap(calls[0])["function"])
+	if editFn["name"] != "apply_edit" {
+		t.Errorf("history edit call = %v, want apply_edit", editFn["name"])
+	}
+	readFn := asMap(asMap(calls[1])["function"])
+	if args := readFn["arguments"].(string); !strings.Contains(args, `"filePath":"b.go"`) || strings.Contains(args, "file_path") {
+		t.Errorf("history read args = %s, want filePath key", args)
+	}
+	choice := asMap(asMap(out["tool_choice"])["function"])
+	if name, _ := choice["name"].(string); !strings.HasPrefix(name, "mcp__bansos__") {
+		t.Errorf("tool_choice = %v, want mcp alias", name)
+	}
+}

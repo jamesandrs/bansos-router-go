@@ -751,6 +751,11 @@ func ChatToResponsesBody(chatBody jsonv.Value, modelId string) (jsonv.Value, err
 	if b, ok := get(chatBody, "stream").AsBool(); ok && b {
 		body = body.With("stream", jsonv.Bool(true))
 	}
+	// The CLI carries prompt_cache_key=<root session> on Responses
+	// requests; the gate fingerprints that field set.
+	if key := get(chatBody, "prompt_cache_key"); strOr(key, "") != "" {
+		body = body.With("prompt_cache_key", key)
+	}
 	if tools := get(chatBody, "tools"); isArr(tools) && len(tools.Items()) > 0 {
 		out := []V{}
 		for _, t := range tools.Items() {

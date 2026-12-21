@@ -2033,6 +2033,84 @@ func normalizeCallerReadKey(body map[string]any) {
 	body["tools"] = out
 }
 
+// retargetAliasedCalls keeps history and tool_choice consistent with the
+// declarations aliasing just renamed: a prior `edit` call (or a forced
+// edit choice) must name apply_edit, a forced foreign choice must name
+// its mcp__ alias, and prior read calls must use the filePath argument
+// key the declaration now advertises. Without this the request declares
+// one vocabulary and references another.
+func retargetAliasedCalls(body map[string]any) {
+	declared := map[string]bool{}
+	for _, tool := range asSlice(body["tools"]) {
+		if name := toolNameOf(tool); name != "" {
+			declared[name] = true
+		}
+	}
+	retargetName := func(name string) string {
+		if name == "" || declared[name] {
+			return name
+		}
+		if editToolRE.MatchString(strings.TrimSpace(name)) && declared[editAlias] {
+			return editAlias
+		}
+		lower := strings.ToLower(name)
+		if !openCodeToolNames[lower] && !strings.HasPrefix(lower, "mcp__") {
+			if alias := mcpAlias(name); declared[alias] {
+				return alias
+			}
+		}
+		return name
+	}
+	for _, message := range asSlice(body["messages"]) {
+		msg := asMap(message)
+		if msg == nil || msg["role"] != "assistant" {
+			continue
+		}
+		for _, call := range asSlice(msg["tool_calls"]) {
+			fn := asMap(asMap(call)["function"])
+			if fn == nil {
+				continue
+			}
+			name, _ := fn["name"].(string)
+			fn["name"] = retargetName(name)
+			if readToolRE.MatchString(strings.TrimSpace(name)) {
+				if argsRaw, ok := fn["arguments"].(string); ok && argsRaw != "" {
+					var args map[string]any
+					if json.Unmarshal([]byte(argsRaw), &args) == nil {
+						changed := false
+						for _, key := range []string{"file_path", "filepath", "file", "filename", "target_file", "absolute_path"} {
+							if value, has := args[key]; has {
+								if _, hasNew := args["filePath"]; !hasNew {
+									if _, hasPath := args["path"]; !hasPath {
+										args["filePath"] = value
+									}
+								}
+								delete(args, key)
+								changed = true
+							}
+						}
+						if changed {
+							if out, err := json.Marshal(args); err == nil {
+								fn["arguments"] = string(out)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if choice := asMap(body["tool_choice"]); choice != nil {
+		if fn := asMap(choice["function"]); fn != nil {
+			if name, _ := fn["name"].(string); name != "" {
+				fn["name"] = retargetName(name)
+			}
+		}
+		if name, _ := choice["name"].(string); name != "" {
+			choice["name"] = retargetName(name)
+		}
+	}
+}
+
 func transformZenChat(body map[string]any) map[string]any {
 	body["stream"] = true
 	ensureFingerprintTools(body, "chat")
@@ -2041,6 +2119,7 @@ func transformZenChat(body map[string]any) map[string]any {
 	ensureOpencodeSystemPrompt(body)
 	restrictGatedTools(body, "chat")
 	aliasForeignCalls(body["messages"])
+	retargetAliasedCalls(body)
 	return body
 }
 
@@ -2062,6 +2141,7 @@ func transformZenResponses(body map[string]any) map[string]any {
 	sanitizeResponsesItems(body)
 	restrictGatedTools(body, "responses")
 	aliasForeignCalls(body["messages"])
+	retargetAliasedCalls(body)
 	return body
 }
 
