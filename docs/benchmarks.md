@@ -3,6 +3,8 @@
 Measured 2026-12-20 on Muse's local machine (1.5 shared CPUs, so
 absolute numbers are pessimistic and vary run to run; ratios are the
 point). Go: released **v0.1.1** linux/amd64 tarball from GitHub
+(v0.1.3 released 2026-12-21; table below is the v0.1.1 measurement,
+2026-12-21 component pass at the end)
 Releases (Go 1.27.5, PGO + trimpath). Original: `npm i bansos-router`
 (0.6.5, per its docs) run under Bun 1.4.4 (Bun required for Zen).
 Fresh `BANSOS_DIR`, loopback, 32-model catalog in this sandbox.

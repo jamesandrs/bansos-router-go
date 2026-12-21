@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: README status and benchmarks header updated for v0.1.3
+  release (2026-12-21).
+
 ## v0.1.3 — 2026-12-21
 
 - Zen tool aliasing/429 rotation: history and forced `tool_choice`
