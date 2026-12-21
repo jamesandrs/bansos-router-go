@@ -52,7 +52,7 @@ let endpoint: DaemonEndpoint = { host: "127.0.0.1", port: DEFAULT_PORT };
 const baseUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/v1`;
 const healthUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/health`;
 const modelsUrl = (e: DaemonEndpoint = endpoint) => `http://${e.host}:${e.port}/v1/models`;
-const EXTENSION_VERSION = "0.1.2";
+const EXTENSION_VERSION = "0.1.3";
 // the Go daemon binary; the TypeScript original's `bansos` is a different program
 const DAEMON_BIN = "bansos-go";
 

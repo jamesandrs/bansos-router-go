@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+## v0.1.3 — 2026-12-21
+
+- Zen tool aliasing/429 rotation: history and forced `tool_choice`
+  retargeted to aliased names (`edit` -> `apply_edit`, foreign ->
+  `mcp__` alias, read history args -> `filePath`), Responses-wire
+  `prompt_cache_key=<session>` refreshed per rotation, and
+  `RetryShape` now strips caller tools only on the final (3rd)
+  rotation instead of every rotation.
+- Performance: Zen transform 6.2 -> 1.0 ms on a 180 KB / 400-message
+  history (direct jsonv converters, tools-only bridge, lazy history
+  arg parse), ordered marshal 5.3 ms/18,728 allocs -> 0.41 ms/404
+  allocs (byte-append writer), `jsonv.Parse` 0.95 -> 0.61 ms
+  (native parser, encoding/json fallback, fuzz-diffed).
+- Retryable client error schema: provider deactivation (401/403
+  refusal, 404 unavailable) now returns 503 `server_error` /
+  `provider_unavailable` instead of a fatal auth error that kicked
+  clients like omp out; 429 keeps `rate_limit_error` /
+  `rate_limit_exceeded`. All retryable errors carry `Retry-After`
+  (capped 60 s), `x-should-retry` / `x-bansos-retryable`, and
+  `error{message,type,param:null,code,retryable,retry_after_ms}`;
+  Anthropic surface maps the same way. Genuine config/auth errors
+  keep their status.
+- Plugins: Serena removed (five remain: RTK, Caveman, Ponytail,
+  ADHD, Antislop; old config key ignored). Fixed `x-bansos-plugins`
+  opt-out header case bug, RTK default-on-at-load vs off-at-save
+  (now all-off consistently), RTK compression of content-parts tool
+  results, and system-only injection-marker scan. Category RTK
+  filters ported from 9router-go tokensaver (git status/log/diff,
+  build/test/package signal-keeping with failures verbatim,
+  container/listing caps, base64, read-gutter; JSON and
+  uncategorized errors protected). Prompts updated to latest
+  upstream doctrine (Caveman v5.1.0, Ponytail v5.4.0,
+  i-have-adhd v0.5.0; Antislop has no upstream, compact kept).
+
+- omp plugin 0.1.2: auto-configures sub-agents by writing a
+  marker-delimited managed `bansosr` provider block into
+  `~/.omp/agent/models.yml` (default key, no manual env), backing
+  off if you define `bansosr` yourself.
+## v0.1.1 — 2026-12-20
+
 - Release compile optimization: `-trimpath -buildvcs=false`, PGO
   (`cmd/bansos-go/default.pgo.b64`, decoded by a GoReleaser before-hook;
   refresh via `BANSOS_CPUPROFILE=<path>` under real load), harness SVG
