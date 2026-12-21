@@ -47,7 +47,7 @@ before the port:
   model picker (search, provider filters, reorder). Combo limits follow the
   smallest member's context/output, like upstream [9router](https://github.com/decolua/9router).
 - **Token-saver plugins** ([9router](https://github.com/decolua/9router)-style) — RTK tool-result compression,
-  Caveman, Ponytail, I-have-ADHD, Serena steering, and Antislop. Every
+  Caveman, Ponytail, I-have-ADHD, and Antislop. Every
   plugin toggles and levels (lite/full/ultra) independently and stacks;
   per-request opt-out via `x-bansos-plugins: off`.
 - **omp-first integration** — [oh-my-pi](https://github.com/can1357/oh-my-pi)

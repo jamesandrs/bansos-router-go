@@ -247,7 +247,7 @@ func (s *Server) validatePatch(body any) (map[string]any, string) {
 		if !ok {
 			return nil, "plugins must be an object"
 		}
-		for _, key := range []string{"rtk", "caveman", "ponytail", "adhd", "serena", "antislop"} {
+		for _, key := range []string{"rtk", "caveman", "ponytail", "adhd", "antislop"} {
 			pv, present := pl[key]
 			if !present {
 				continue

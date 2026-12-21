@@ -39,7 +39,7 @@ bansos-router-go/
     catalog/                 model catalog, seed + live refresh, cooldowns, catalog_ready
     upstreams/               zen, kilo, llm7, ovh, local; pacing, paid gate, allowlist
     routing/                 retry policy, combos, failover queue
-    plugins/                 RTK, caveman, ponytail, adhd, serena, antislop (prompt inject + RTK compress)
+    plugins/                 RTK, caveman, ponytail, adhd, antislop (prompt inject + RTK compress)
     protocols/               openai-chat, responses, anthropic, stream transforms, tool bridge
     server/                  HTTP handlers: /v1/chat/completions, /v1/responses,
                              /v1/messages, /v1/models, /health, admin API, static UI

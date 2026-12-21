@@ -769,6 +769,61 @@ type forwardError struct {
 	message     string
 	typ         string
 	secretTypes []string
+	// retryAfterMs is the upstream/cooldown wait when known; the
+	// client schema caps the Retry-After header at 60s so harnesses
+	// like omp wake, re-ask, and land on a fallback instead of
+	// sleeping through a 30-minute provider park or aborting.
+	retryAfterMs int64
+}
+
+// clientError maps an internal forward failure to the schema clients
+// act on. Provider-side deactivation (401/403 refusal, 429 park,
+// 5xx, unavailable model) must never reach the client as 401/403:
+// omp and OpenAI-SDK clients treat those as fatal auth errors and
+// end the session, while 429/503 + Retry-After + x-should-retry is
+// the continue-and-retry contract. Only genuine client/config
+// errors (unknown model, capability, security policy, paid-model
+// auth) keep their status.
+func (fe *forwardError) clientError() (status int, typ, code string, retryAfterSec int, retryable bool) {
+	retryAfterSec = int((fe.retryAfterMs + 999) / 1000)
+	switch {
+	case fe.typ == "security_policy_error":
+		return fe.status, "invalid_request_error", "security_policy_error", 0, false
+	case fe.typ == "authentication_error":
+		return fe.status, "authentication_error", "authentication_error", 0, false
+	case fe.status == 429:
+		if retryAfterSec <= 0 {
+			retryAfterSec = 60
+		}
+		return 429, "rate_limit_error", "rate_limit_exceeded", min(retryAfterSec, 60), true
+	case fe.status == 401 || fe.status == 403 || fe.status == 404:
+		if retryAfterSec <= 0 {
+			retryAfterSec = 30
+		}
+		return 503, "server_error", "provider_unavailable", min(retryAfterSec, 60), true
+	case fe.status >= 500:
+		if retryAfterSec <= 0 {
+			retryAfterSec = 5
+		}
+		return fe.status, "server_error", "upstream_error", min(retryAfterSec, 60), true
+	case fe.status == 400 && strings.HasPrefix(fe.message, "unknown model"):
+		return 400, "invalid_request_error", "model_not_found", 0, false
+	default:
+		return fe.status, "invalid_request_error", "invalid_request_error", 0, false
+	}
+}
+
+func (fe *forwardError) retryHeaders() map[string]string {
+	_, _, _, retryAfterSec, retryable := fe.clientError()
+	headers := map[string]string{"x-should-retry": "false", "x-bansos-retryable": "false"}
+	if retryable {
+		headers["x-should-retry"] = "true"
+		headers["x-bansos-retryable"] = "true"
+		if retryAfterSec > 0 {
+			headers["Retry-After"] = strconv.Itoa(retryAfterSec)
+		}
+	}
+	return headers
 }
 
 type forwardResult struct {
@@ -872,7 +927,7 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 		}
 	}
 	if failoverAllowed && cat.IsCoolingDown(current.ID) && current.ID == model.ID {
-		transient = &forwardError{status: 429, message: "model is cooling down after a recent rate limit"}
+		transient = &forwardError{status: 429, message: "model is cooling down after a recent rate limit; retry shortly or pick another model", retryAfterMs: cat.CooldownRemainingMs(current.ID)}
 		if next, ok := s.selectFailover(current, currentUp, tried, cfg, true, 429, started, "", comboQueue); ok {
 			advance(next)
 		}
@@ -1189,7 +1244,7 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 				s.logWarn("upstream rejected", map[string]any{"model": current.ID,
 					"upstream": currentUp.ID(), "status": upRes.StatusCode,
 					"durationMs": time.Since(started).Milliseconds(), "upstreamError": errMsg})
-				return nil, &forwardError{status: 401, message: fmt.Sprintf(
+				return nil, &forwardError{status: 401, typ: "authentication_error", message: fmt.Sprintf(
 					"%s is a paid %s model and needs a signed-in account with credits or a BYOK route "+
 						"(set KILO_API_KEY, or kiloApiKey + kiloModels in ~/.bansos/config.json, then restart). "+
 						"Anonymous access only covers free models, rate-limited per IP.",
@@ -1207,16 +1262,22 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 					"durationMs": time.Since(started).Milliseconds(), "upstreamError": errMsg})
 				return nil, &forwardError{status: upRes.StatusCode, message: errMsg}
 			}
+			var waitMs int64
 			switch {
 			case unavailable:
 				cat.MarkRateLimited(current.ID, 5*60_000)
+				waitMs = 5 * 60_000
 			case refused:
 				cat.MarkRefused(current.ID)
+				waitMs = cat.CooldownRemainingMs(current.ID)
 			case upRes.StatusCode == 429:
 				ms, _ := retryAfterMs(upRes.Header, errMsg)
 				cat.MarkRateLimited(current.ID, int(ms))
+				waitMs = cat.CooldownRemainingMs(current.ID)
+			case upRes.StatusCode >= 500:
+				waitMs = 5_000
 			}
-			transient = &forwardError{status: upRes.StatusCode, message: errMsg}
+			transient = &forwardError{status: upRes.StatusCode, message: errMsg, retryAfterMs: waitMs}
 			next, ok := s.selectFailover(current, currentUp, tried, cfg, failoverAllowed, upRes.StatusCode, started, errMsg, comboQueue)
 			if !ok {
 				break
@@ -1340,16 +1401,19 @@ func (s *Server) readJSONBody(w http.ResponseWriter, r *http.Request) (map[strin
 }
 
 func (s *Server) sendForwardError(w http.ResponseWriter, r *http.Request, fe *forwardError) {
-	typ := fe.typ
-	if typ == "" {
-		typ = "upstream_error"
+	status, typ, code, _, retryable := fe.clientError()
+	errObj := map[string]any{
+		"message": fe.message, "type": typ, "param": nil, "code": code,
+		"retryable": retryable,
 	}
-	body := map[string]any{"error": map[string]any{
-		"message": fe.message, "type": typ, "status": fe.status}}
+	if fe.retryAfterMs > 0 {
+		errObj["retry_after_ms"] = fe.retryAfterMs
+	}
+	body := map[string]any{"error": errObj}
 	if len(fe.secretTypes) > 0 {
 		body["secret_types"] = fe.secretTypes
 	}
-	s.sendJSON(w, r, fe.status, body, nil)
+	s.sendJSON(w, r, status, body, fe.retryHeaders())
 }
 
 func anthropicErrorType(status int) string {
@@ -1374,12 +1438,17 @@ func anthropicErrorType(status int) string {
 }
 
 func (s *Server) sendAnthropicError(w http.ResponseWriter, r *http.Request, status int, msg string, secretTypes []string) {
+	s.sendAnthropicForwardError(w, r, &forwardError{status: status, message: msg, secretTypes: secretTypes})
+}
+
+func (s *Server) sendAnthropicForwardError(w http.ResponseWriter, r *http.Request, fe *forwardError) {
+	status, _, _, _, _ := fe.clientError()
 	body := map[string]any{"type": "error", "error": map[string]any{
-		"type": anthropicErrorType(status), "message": msg}}
-	if len(secretTypes) > 0 {
-		body["secret_types"] = secretTypes
+		"type": anthropicErrorType(status), "message": fe.message}}
+	if len(fe.secretTypes) > 0 {
+		body["secret_types"] = fe.secretTypes
 	}
-	s.sendJSON(w, r, status, body, nil)
+	s.sendJSON(w, r, status, body, fe.retryHeaders())
 }
 
 func (s *Server) sourceOf(model string) string {
@@ -1990,7 +2059,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	result, fe := s.forward(r, model, chatBody)
 	if fe != nil {
 		s.recordError("anthropic", model, model, resolved.Source, fe.status, started, client)
-		s.sendAnthropicError(w, r, fe.status, fe.message, fe.secretTypes)
+		s.sendAnthropicForwardError(w, r, fe)
 		return
 	}
 	current, currentUp := result.model, result.upstream

@@ -55,7 +55,7 @@ upstream does not have: Kilo rate-limit survival (pacing, explicit
 `kiloModels`, optional `KILO_API_KEY`), retry/fallback settings,
 [9router](https://github.com/decolua/9router)-style model combos with Combos-tab picker (min/min limits),
 six independently toggled/levelled token-saver plugins (RTK,
-Caveman, Ponytail, ADHD, Serena, Antislop), omp marketplace +
+Caveman, Ponytail, ADHD, Antislop), omp marketplace +
 max thinking effort. On top of that, Go-specific differences:
 
 Same config (`~/.bansos/config.json`), same routes, same dashboard,
@@ -76,7 +76,7 @@ same omp plugin. Differences:
   block), Bun header order/casing, exact Bun TLS ClientHello (uTLS,
   JA3/JA4 match), br/zstd/gzip/deflate decoding — byte-identical
   capture-diff vs the TS daemon.
-- **Plugins**: all six (RTK, Caveman, Ponytail, ADHD, Serena, Antislop)
+- **Plugins**: all six (RTK, Caveman, Ponytail, ADHD, Antislop)
   off by default, each with its own Lite/Full/Ultra selector beside
   its toggle.
 - **Docs**: `docs/zen-rate-limiting.md`, `docs/kilo-rate-limiting.md`,

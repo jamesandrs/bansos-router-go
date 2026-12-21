@@ -24,8 +24,8 @@ func TestLoadMissingFileDefaults(t *testing.T) {
 	if cfg.Port != 17070 || cfg.Bind != "127.0.0.1" || cfg.Retry != DefaultRetry {
 		t.Fatalf("defaults wrong: %+v", cfg)
 	}
-	if !cfg.Plugins.RTK.Enabled || cfg.Plugins.RTK.Level != "full" {
-		t.Fatalf("rtk must default on/full: %+v", cfg.Plugins.RTK)
+	if cfg.Plugins.RTK.Enabled || cfg.Plugins.RTK.Level != "full" {
+		t.Fatalf("rtk must default off/full (all plugins off): %+v", cfg.Plugins.RTK)
 	}
 	if cfg.Plugins.Caveman.Enabled || cfg.Plugins.Antislop.Enabled {
 		t.Fatal("styles must default off")

@@ -156,7 +156,6 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
     caveman: { enabled: false, level: "full" as const },
     ponytail: { enabled: false, level: "full" as const },
     adhd: { enabled: false, level: "full" as const },
-    serena: { enabled: false, level: "full" as const },
     antislop: { enabled: false, level: "full" as const },
   };
   // every plugin is independently toggled and levelled; any combination stacks
@@ -191,12 +190,6 @@ export function SettingsView({ active, onApplied }: SettingsViewProps) {
       title: "I have ADHD — scannable answers",
       detail: "Next action first, numbered steps, lists capped at 5, no preamble.",
       levels: ["Lite — answer first, capped lists", "Full — the ten rules", "Ultra — strict, one action per line"],
-    },
-    {
-      key: "serena",
-      title: "Serena — semantic code tools first",
-      detail: <>Steers the model to Serena symbol tools (find_symbol, references, symbolic edits) over whole-file reads and grep. Needs the Serena MCP server connected in your harness (<code className="font-mono">uv tool install serena-agent</code>).</>,
-      levels: ["Lite — prefer symbol tools", "Full — symbol tools first, memories on", "Ultra — Serena-first, strictly"],
     },
     {
       key: "antislop",

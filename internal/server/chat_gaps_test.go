@@ -162,3 +162,48 @@ func TestStreamToChatResponseToolBridge(t *testing.T) {
 		t.Fatalf("collapsed without tools = %s", out)
 	}
 }
+
+func TestClientErrorSchema(t *testing.T) {
+	cases := []struct {
+		fe         forwardError
+		status     int
+		typ, code  string
+		retryAfter int
+		retryable  bool
+	}{
+		// provider deactivated: never 401/403 to the client (omp
+		// treats those as fatal auth and ends the session)
+		{forwardError{status: 403, message: "forbidden", retryAfterMs: 30 * 60_000},
+			503, "server_error", "provider_unavailable", 60, true},
+		{forwardError{status: 401, message: "unauthorized"},
+			503, "server_error", "provider_unavailable", 30, true},
+		{forwardError{status: 429, message: "slow down", retryAfterMs: 90_000},
+			429, "rate_limit_error", "rate_limit_exceeded", 60, true},
+		{forwardError{status: 429, message: "cooling", retryAfterMs: 12_000},
+			429, "rate_limit_error", "rate_limit_exceeded", 12, true},
+		{forwardError{status: 502, message: "bad gateway"},
+			502, "server_error", "upstream_error", 5, true},
+		{forwardError{status: 400, message: "unknown model: x"},
+			400, "invalid_request_error", "model_not_found", 0, false},
+		{forwardError{status: 401, typ: "authentication_error", message: "paid model"},
+			401, "authentication_error", "authentication_error", 0, false},
+		{forwardError{status: 403, typ: "security_policy_error", message: "blocked"},
+			403, "invalid_request_error", "security_policy_error", 0, false},
+	}
+	for _, c := range cases {
+		status, typ, code, retryAfter, retryable := c.fe.clientError()
+		if status != c.status || typ != c.typ || code != c.code ||
+			retryAfter != c.retryAfter || retryable != c.retryable {
+			t.Errorf("clientError(%+v) = %d %s %s %d %v, want %d %s %s %d %v",
+				c.fe, status, typ, code, retryAfter, retryable,
+				c.status, c.typ, c.code, c.retryAfter, c.retryable)
+		}
+		headers := c.fe.retryHeaders()
+		if c.retryable && headers["x-should-retry"] != "true" {
+			t.Errorf("retryable %+v missing x-should-retry", c.fe)
+		}
+		if c.retryable && headers["Retry-After"] == "" {
+			t.Errorf("retryable %+v missing Retry-After", c.fe)
+		}
+	}
+}

@@ -1,5 +1,5 @@
 // Package plugins implements the token-saver plugins: RTK tool-result
-// compression plus Caveman/Ponytail/ADHD/Serena/Antislop prompt
+// compression plus Caveman/Ponytail/ADHD/Antislop prompt
 // injection, each independently toggled and levelled.
 //
 // Ported from src/daemon/plugins.ts in jamesandrs/bansos-router with
@@ -25,14 +25,14 @@ type Config struct {
 	Caveman  Plugin `json:"caveman"`
 	Ponytail Plugin `json:"ponytail"`
 	ADHD     Plugin `json:"adhd"`
-	Serena   Plugin `json:"serena"`
 	Antislop Plugin `json:"antislop"`
 }
 
 var levels = map[string]bool{"lite": true, "full": true, "ultra": true}
 
-// Normalize fills defaults: RTK on/full, the rest off/full (TS
-// normalizePlugins).
+// Normalize fills defaults: every plugin off/full unless explicitly
+// enabled (all-off default since 2026-12-19). Unknown keys (e.g. a
+// removed plugin left in an old config) are ignored.
 func Normalize(raw json.RawMessage) Config {
 	var r map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &r)
@@ -56,7 +56,7 @@ func Normalize(raw json.RawMessage) Config {
 	rtk.Enabled = rtkRaw.Enabled == true
 	return Config{
 		RTK: rtk, Caveman: style("caveman"), Ponytail: style("ponytail"),
-		ADHD: style("adhd"), Serena: style("serena"), Antislop: style("antislop"),
+		ADHD: style("adhd"), Antislop: style("antislop"),
 	}
 }
 
@@ -74,8 +74,20 @@ var (
 	blankRE = regexp.MustCompile(`\n{3,}`)
 )
 
-// jsLen counts UTF-16 code units, matching JS string length.
-func jsLen(s string) int { return len(utf16.Encode([]rune(s))) }
+// jsLen counts UTF-16 code units, matching JS string length,
+// without materializing the UTF-16 form (RTK runs it over every
+// oversized tool result, several times per compression).
+func jsLen(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
 
 func jsSlice(s string, start, end int) string {
 	units := utf16.Encode([]rune(s))
@@ -155,12 +167,6 @@ var adhdPrompts = map[string]string{
 	"ultra": "Shape output for a reader with ADHD, strictly: first line is one doable action. Numbered steps only, max 5 per list, one idea per line. Restate progress in one line. Concrete time estimates. No tangents, preamble, recap, or closers. End with exactly one next action doable in under two minutes. Errors: location, cause, fix, no drama.",
 }
 
-var serenaPrompts = map[string]string{
-	"lite":  "If Serena semantic code tools are available (find_symbol, get_symbols_overview, find_referencing_symbols), prefer them over grep and whole-file reads for code navigation.",
-	"full":  "Use Serena semantic code tools first when available: get_symbols_overview before reading a file, find_symbol to read only the needed symbol body, find_referencing_symbols for call sites, and symbolic edits (replace_symbol_body, insert_before/after_symbol, rename_symbol) over text patching. Read whole files or grep only when no symbol tool fits. Check Serena memories at the start of a task and write back durable project facts.",
-	"ultra": "Serena-first, strictly: never read a whole file when get_symbols_overview/find_symbol can answer, never grep for a symbol find_referencing_symbols can resolve, never text-patch what a symbolic edit can do atomically. Load Serena memories before exploring and update them after. Fall back to file/shell tools only when Serena has no tool for the job, and say so in one line.",
-}
-
 var antislopPrompts = map[string]string{
 	"lite":  "No AI slop: no filler phrases (delve, leverage, seamless, robust, cutting-edge, in today's fast-paced world), no generic placeholder code, no emoji in code or UI unless asked. Be specific: real names, real numbers, real examples.",
 	"full":  "Antislop filter. Code: no placeholder/TODO stubs presented as done, no over-abstracted boilerplate, no comments restating the code, no defensive checks for impossible states, match the codebase's existing style and naming. UI: no purple/blue gradient hero, no glassmorphism cards, no generic SaaS landing layout, no stock icon rows; design for this product and content specifically. Copy: no delve/leverage/seamless/robust/elevate/unlock, no 'not just X, but Y', no rule-of-three padding, no em-dash chains; write plain, concrete sentences with specifics. If a choice is the default an AI would make, justify it or pick the specific one.",
@@ -169,12 +175,16 @@ var antislopPrompts = map[string]string{
 
 // OptedOut reports the per-request opt-out headers (TS pluginsOptedOut).
 func OptedOut(headers map[string][]string) bool {
+	// Header maps arrive canonicalized (X-Bansos-Plugins) from
+	// net/http; a lowercase-key lookup never matched, so the
+	// opt-out silently did nothing.
 	value := func(name string) string {
-		vs := headers[name]
-		if len(vs) == 0 {
-			return ""
+		for k, vs := range headers {
+			if strings.EqualFold(k, name) && len(vs) > 0 {
+				return strings.ToLower(strings.TrimSpace(vs[0]))
+			}
 		}
-		return strings.ToLower(strings.TrimSpace(vs[0]))
+		return ""
 	}
 	return value("x-bansos-plugins") == "off" || value("x-9router-token-saver") == "off"
 }
@@ -202,21 +212,53 @@ func Apply(body map[string]any, cfg Config) Result {
 			if !ok || msg["role"] != "tool" {
 				continue
 			}
-			content, ok := msg["content"].(string)
-			if !ok {
-				continue
+			cloneMsg := func() map[string]any {
+				clone := map[string]any{}
+				for k, v := range msg {
+					clone[k] = v
+				}
+				next[i] = clone
+				return clone
 			}
-			compressed := CompressToolText(content, cfg.RTK.Level)
-			if compressed == content {
-				continue
+			switch content := msg["content"].(type) {
+			case string:
+				compressed := CompressToolText(content, cfg.RTK.Level)
+				if compressed == content {
+					continue
+				}
+				savedChars += jsLen(content) - jsLen(compressed)
+				cloneMsg()["content"] = compressed
+			case []any:
+				// Content-parts tool results (Anthropic tool_result /
+				// OpenAI parts): compress each text part.
+				parts := append([]any{}, content...)
+				changed := false
+				for j, part := range parts {
+					pm, ok := part.(map[string]any)
+					if !ok || pm["type"] != "text" {
+						continue
+					}
+					text, ok := pm["text"].(string)
+					if !ok {
+						continue
+					}
+					compressed := CompressToolText(text, cfg.RTK.Level)
+					if compressed == text {
+						continue
+					}
+					savedChars += jsLen(text) - jsLen(compressed)
+					clone := map[string]any{}
+					for k, v := range pm {
+						clone[k] = v
+					}
+					clone["text"] = compressed
+					parts[j] = clone
+					changed = true
+				}
+				if changed {
+					cloneMsg()["content"] = parts
+				}
 			}
-			savedChars += jsLen(content) - jsLen(compressed)
-			clone := map[string]any{}
-			for k, v := range msg {
-				clone[k] = v
-			}
-			clone["content"] = compressed
-			next[i] = clone
 		}
 		if savedChars > 0 {
 			applied = append(applied, "rtk/"+cfg.RTK.Level)
@@ -228,8 +270,12 @@ func Apply(body map[string]any, cfg Config) Result {
 			return
 		}
 		marker := "[bansos plugin: " + name + "/"
+		// Only a system/developer message can carry our marker;
+		// scanning the whole history per plugin was O(history) and
+		// a user message quoting the marker blocked injection.
 		for _, m := range next {
-			if msg, ok := m.(map[string]any); ok {
+			if msg, ok := m.(map[string]any); ok &&
+				(msg["role"] == "system" || msg["role"] == "developer") {
 				if s, ok := msg["content"].(string); ok && strings.Contains(s, marker) {
 					return
 				}
@@ -264,7 +310,6 @@ func Apply(body map[string]any, cfg Config) Result {
 	inject("caveman", cfg.Caveman, cavemanPrompts)
 	inject("ponytail", cfg.Ponytail, ponytailPrompts)
 	inject("adhd", cfg.ADHD, adhdPrompts)
-	inject("serena", cfg.Serena, serenaPrompts)
 	inject("antislop", cfg.Antislop, antislopPrompts)
 
 	if len(applied) == 0 {

@@ -25,7 +25,6 @@ export interface PluginSettings {
   caveman: { enabled: boolean; level: PluginLevel };
   ponytail: { enabled: boolean; level: PluginLevel };
   adhd: { enabled: boolean; level: PluginLevel };
-  serena: { enabled: boolean; level: PluginLevel };
   antislop: { enabled: boolean; level: PluginLevel };
 }
 

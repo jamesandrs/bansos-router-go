@@ -228,6 +228,22 @@ func (c *Catalog) IsCoolingDown(id string) bool {
 	return true
 }
 
+// CooldownRemainingMs reports how long id stays parked (0 = not parked).
+func (c *Catalog) CooldownRemainingMs(id string) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until, ok := c.coolUntil[id]
+	if !ok {
+		return 0
+	}
+	remaining := until - time.Now().UnixMilli()
+	if remaining <= 0 {
+		delete(c.coolUntil, id)
+		return 0
+	}
+	return remaining
+}
+
 // Resolve finds a model by exact id, with a tolerant suffix fallback:
 // "laguna-xs-2.1:free" matches "poolside/laguna-xs-2.1:free".
 func (c *Catalog) Resolve(id string) (upstreams.ModelDef, bool) {

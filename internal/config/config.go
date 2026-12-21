@@ -176,39 +176,10 @@ func NormalizeRetry(raw json.RawMessage) Retry { return routing.NormalizeRetry(r
 
 func NormalizeCombos(raw json.RawMessage) []Combo { return routing.NormalizeCombos(raw) }
 
-var pluginLevels = map[string]bool{"lite": true, "full": true, "ultra": true}
-
-func NormalizePlugins(raw json.RawMessage) Plugins {
-	var r map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &r)
-	style := func(key string) Plugin {
-		var p struct {
-			Enabled any `json:"enabled"`
-			Level   any `json:"level"`
-		}
-		_ = json.Unmarshal(r[key], &p)
-		level, _ := p.Level.(string)
-		if !pluginLevels[level] {
-			level = "full"
-		}
-		return Plugin{Enabled: p.Enabled == true, Level: level}
-	}
-	rtk := style("rtk")
-	// RTK defaults on; the rest default off
-	var rtkRaw struct {
-		Enabled any `json:"enabled"`
-	}
-	_ = json.Unmarshal(r["rtk"], &rtkRaw)
-	rtk.Enabled = rtkRaw.Enabled != false
-	return Plugins{
-		RTK:      rtk,
-		Caveman:  style("caveman"),
-		Ponytail: style("ponytail"),
-		ADHD:     style("adhd"),
-		Serena:   style("serena"),
-		Antislop: style("antislop"),
-	}
-}
+// NormalizePlugins delegates to plugins.Normalize so config load and
+// dashboard save share one default set (all plugins off). The old
+// copy here defaulted RTK on at load while save defaulted it off.
+func NormalizePlugins(raw json.RawMessage) Plugins { return plugins.Normalize(raw) }
 
 // ComboID is the model id a combo is requested and listed as.
 func ComboID(name string) string { return routing.ComboID(name) }
