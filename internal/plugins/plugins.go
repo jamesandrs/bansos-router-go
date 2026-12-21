@@ -279,6 +279,15 @@ func Apply(body map[string]any, cfg Config) Result {
 				if s, ok := msg["content"].(string); ok && strings.Contains(s, marker) {
 					return
 				}
+				if parts, ok := msg["content"].([]any); ok {
+					for _, part := range parts {
+						if pm, ok := part.(map[string]any); ok {
+							if s, ok := pm["text"].(string); ok && strings.Contains(s, marker) {
+								return
+							}
+						}
+					}
+				}
 			}
 		}
 		directive := "[bansos plugin: " + name + "/" + plugin.Level + "] " + prompts[plugin.Level]
@@ -288,9 +297,15 @@ func Apply(body map[string]any, cfg Config) Result {
 			if !ok {
 				continue
 			}
-			if _, isStr := msg["content"].(string); isStr && (msg["role"] == "system" || msg["role"] == "developer") {
-				idx = i
-				break
+			if msg["role"] == "system" || msg["role"] == "developer" {
+				if _, isStr := msg["content"].(string); isStr {
+					idx = i
+					break
+				}
+				if _, isParts := msg["content"].([]any); isParts {
+					idx = i
+					break
+				}
 			}
 		}
 		if idx >= 0 {
@@ -299,7 +314,15 @@ func Apply(body map[string]any, cfg Config) Result {
 			for k, v := range msg {
 				clone[k] = v
 			}
-			clone["content"] = msg["content"].(string) + "\n\n" + directive
+			// Append into the existing system message (string or
+			// parts): a second system message breaks the one-system
+			// shape the Zen gate fingerprints.
+			if parts, isParts := msg["content"].([]any); isParts {
+				clone["content"] = append(append([]any{}, parts...),
+					map[string]any{"type": "text", "text": directive})
+			} else {
+				clone["content"] = msg["content"].(string) + "\n\n" + directive
+			}
 			next[idx] = clone
 		} else {
 			next = append([]any{map[string]any{"role": "system", "content": directive}}, next...)

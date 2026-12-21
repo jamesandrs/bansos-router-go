@@ -147,3 +147,25 @@ func TestEveryPluginEveryLevel(t *testing.T) {
 		t.Errorf("invalid normalize = %+v", cfg2.ADHD)
 	}
 }
+
+func TestInjectIntoPartsSystem(t *testing.T) {
+	body := map[string]any{"messages": []any{
+		map[string]any{"role": "system", "content": []any{
+			map[string]any{"type": "text", "text": "base"},
+		}},
+		map[string]any{"role": "user", "content": "hi"},
+	}}
+	res := Apply(body, Config{Caveman: Plugin{Enabled: true, Level: "lite"}})
+	messages := res.Body["messages"].([]any)
+	if len(messages) != 2 {
+		t.Fatalf("second system message created: %d messages", len(messages))
+	}
+	parts := messages[0].(map[string]any)["content"].([]any)
+	if len(parts) != 2 || !strings.Contains(parts[1].(map[string]any)["text"].(string), "[bansos plugin: caveman/lite]") {
+		t.Errorf("parts = %+v", parts)
+	}
+	res2 := Apply(res.Body, Config{Caveman: Plugin{Enabled: true, Level: "lite"}})
+	if len(res2.Applied) != 0 {
+		t.Errorf("double injection into parts: %v", res2.Applied)
+	}
+}
