@@ -2145,39 +2145,22 @@ func transformZenResponses(body map[string]any) map[string]any {
 	return body
 }
 
-// anyToJSONV / jsonvToAny bridge the map-shaped body and the gated
-// protocols port (restoreBridgedCalls) via JSON.
-func anyToJSONV(v any) (jsonv.Value, bool) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return jsonv.Null(), false
-	}
-	parsed, err := jsonv.Parse(data)
-	return parsed, err == nil
-}
-
-func jsonvToAny(v jsonv.Value) (any, bool) {
-	var out any
-	if err := json.Unmarshal([]byte(v.String()), &out); err != nil {
-		return nil, false
-	}
-	return out, true
-}
+// The bridge to the gated protocols port (RestoreBridgedCalls) uses
+// jsonv's direct converters: the old marshal+parse / stringify+
+// unmarshal round trips were four full passes over the chat history
+// per Zen request (~6ms on a 180KB history). RestoreBridgedCalls
+// only reads body.tools, so only that subtree crosses.
 
 func (u *zenUpstream) TransformRequestBody(body map[string]any, m ModelDef) map[string]any {
 	own := cloneMap(body)
 	if tools := asSlice(body["tools"]); tools != nil {
 		own["tools"] = append([]any{}, tools...)
 	}
-	if messages := asSlice(body["messages"]); messages != nil {
-		if messagesV, ok := anyToJSONV(messages); ok {
-			if bodyV, ok := anyToJSONV(body); ok {
-				if restored, err := protocols.RestoreBridgedCalls(messagesV, bodyV); err == nil {
-					if converted, ok := jsonvToAny(restored); ok {
-						own["messages"] = converted
-					}
-				}
-			}
+	if messages := asSlice(body["messages"]); len(messages) > 0 && len(asSlice(body["tools"])) > 0 {
+		messagesV := jsonv.FromAny(messages)
+		bodyV := jsonv.Object(jsonv.Member{Key: "tools", Value: jsonv.FromAny(body["tools"])})
+		if restored, err := protocols.RestoreBridgedCalls(messagesV, bodyV); err == nil {
+			own["messages"] = restored.ToAny()
 		}
 	}
 	if m.WireAPI == "responses" {

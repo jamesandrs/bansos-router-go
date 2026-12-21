@@ -977,7 +977,7 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 			if responsesWire {
 				// feed caller-ordered bytes so jsonv preserves order
 				// into ChatToResponsesBody's construction
-				ordered := orderedMarshalWithOrder(b, bodyKeyOrder(r))
+				ordered := orderedMarshalWithOrder(b, bodyKeyOrder(r), int(r.ContentLength))
 				if parsed, perr := jsonv.Parse(ordered); perr == nil {
 					if v, err := protocols.ChatToResponsesBody(parsed, current.ID); err == nil {
 						return []byte(v.String())
@@ -985,7 +985,7 @@ func (s *Server) forward(r *http.Request, requested string, body map[string]any)
 				}
 			}
 			if currentUp.ID() == "zen" {
-				return orderedMarshalWithOrder(b, bodyKeyOrder(r))
+				return orderedMarshalWithOrder(b, bodyKeyOrder(r), int(r.ContentLength))
 			}
 			data, _ := json.Marshal(b)
 			return data

@@ -1,11 +1,12 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
 
 	"github.com/jamesandrs/bansos-router-go/internal/jsonv"
 )
@@ -28,58 +29,90 @@ var keyPriority = map[string]int{
 }
 
 func orderedMarshal(v any) []byte {
-	var buf bytes.Buffer
-	writeOrdered(&buf, v)
-	return buf.Bytes()
+	return appendOrdered(make([]byte, 0, 4096), v)
 }
 
-func writeOrdered(buf *bytes.Buffer, v any) {
+func orderedCap(hint int) int {
+	if hint < 4096 {
+		return 4096
+	}
+	if hint > 1<<20 {
+		return 1 << 20
+	}
+	return hint + 4096
+}
+
+// appendOrdered is writeOrdered on a byte slice: the old version built
+// a json.Encoder + bytes.Buffer per key and per scalar, which was
+// ~19k allocations / ~5ms on a 180KB chat history. Strings go through
+// jsonv.AppendString (fuzz-diffed byte-identical to encoding/json
+// with SetEscapeHTML(false)); only rare scalar types fall back to
+// encoding/json so float formatting stays identical.
+func appendOrdered(dst []byte, v any) []byte {
 	switch t := v.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(t))
 		for k := range t {
 			keys = append(keys, k)
 		}
-		sort.SliceStable(keys, func(i, j int) bool {
-			pi, oki := keyPriority[keys[i]]
-			pj, okj := keyPriority[keys[j]]
-			if oki && okj {
-				return pi < pj
+		slices.SortFunc(keys, func(a, b string) int {
+			pa, oka := keyPriority[a]
+			pb, okb := keyPriority[b]
+			if oka && okb {
+				if pa != pb {
+					return pa - pb
+				}
+			} else if oka != okb {
+				if oka {
+					return -1
+				}
+				return 1
 			}
-			if oki != okj {
-				return oki
+			switch {
+			case a < b:
+				return -1
+			case a > b:
+				return 1
 			}
-			return keys[i] < keys[j]
+			return 0
 		})
-		buf.WriteByte('{')
+		dst = append(dst, '{')
 		for i, k := range keys {
 			if i > 0 {
-				buf.WriteByte(',')
+				dst = append(dst, ',')
 			}
-			var kb bytes.Buffer
-			kenc := json.NewEncoder(&kb)
-			kenc.SetEscapeHTML(false)
-			_ = kenc.Encode(k)
-			buf.Write(bytes.TrimRight(kb.Bytes(), "\n"))
-			buf.WriteByte(':')
-			writeOrdered(buf, t[k])
+			dst = jsonv.AppendString(dst, k)
+			dst = append(dst, ':')
+			dst = appendOrdered(dst, t[k])
 		}
-		buf.WriteByte('}')
+		return append(dst, '}')
 	case []any:
-		buf.WriteByte('[')
+		dst = append(dst, '[')
 		for i, item := range t {
 			if i > 0 {
-				buf.WriteByte(',')
+				dst = append(dst, ',')
 			}
-			writeOrdered(buf, item)
+			dst = appendOrdered(dst, item)
 		}
-		buf.WriteByte(']')
+		return append(dst, ']')
+	case string:
+		return jsonv.AppendString(dst, t)
+	case bool:
+		return strconv.AppendBool(dst, t)
+	case nil:
+		return append(dst, "null"...)
+	case json.Number:
+		return append(dst, t.String()...)
+	case int:
+		return strconv.AppendInt(dst, int64(t), 10)
+	case int64:
+		return strconv.AppendInt(dst, t, 10)
 	default:
-		var tmp bytes.Buffer
-		enc := json.NewEncoder(&tmp)
-		enc.SetEscapeHTML(false)
-		_ = enc.Encode(v)
-		buf.Write(bytes.TrimRight(tmp.Bytes(), "\n"))
+		data, err := json.Marshal(v)
+		if err != nil {
+			return append(dst, "null"...)
+		}
+		return append(dst, data...)
 	}
 }
 
@@ -122,7 +155,7 @@ var appendedKeyOrder = []string{
 // orderedMarshalWithOrder emits top-level keys in caller order,
 // then transform-appended keys in append order, then any remaining
 // keys alphabetically. Nested objects use writeOrdered priorities.
-func orderedMarshalWithOrder(b map[string]any, order []string) []byte {
+func orderedMarshalWithOrder(b map[string]any, order []string, hint int) []byte {
 	if len(order) == 0 {
 		return orderedMarshal(b)
 	}
@@ -149,20 +182,15 @@ func orderedMarshalWithOrder(b map[string]any, order []string) []byte {
 	sort.Strings(rest)
 	keys = append(keys, rest...)
 
-	var buf bytes.Buffer
-	buf.WriteByte('{')
+	dst := make([]byte, 0, orderedCap(hint))
+	dst = append(dst, '{')
 	for i, k := range keys {
 		if i > 0 {
-			buf.WriteByte(',')
+			dst = append(dst, ',')
 		}
-		var kb bytes.Buffer
-		kenc := json.NewEncoder(&kb)
-		kenc.SetEscapeHTML(false)
-		_ = kenc.Encode(k)
-		buf.Write(bytes.TrimRight(kb.Bytes(), "\n"))
-		buf.WriteByte(':')
-		writeOrdered(&buf, b[k])
+		dst = jsonv.AppendString(dst, k)
+		dst = append(dst, ':')
+		dst = appendOrdered(dst, b[k])
 	}
-	buf.WriteByte('}')
-	return buf.Bytes()
+	return append(dst, '}')
 }

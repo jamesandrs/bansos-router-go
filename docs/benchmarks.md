@@ -34,8 +34,19 @@ lazy install (`--version` 34 -> 7.9 ms), upstream idle-pool tuning.
 Honest read: Go now wins every measured row, including concurrent
 throughput and idle memory. Remaining known costs, not yet done:
 Zen requests still do a fresh TCP+TLS handshake per attempt (no
-connection pooling — needs on-device 429-rate A/B before changing),
-and the chat body still crosses representations more than once.
+connection pooling — needs on-device 429-rate A/B before changing).
+
+2026-12-21 component pass (same sandbox, 180KB / 400-message chat
+history, `go test -bench` medians): Zen request transform
+6.2 ms -> 1.0 ms (bridge to RestoreBridgedCalls now uses direct
+jsonv converters on the tools subtree only, was four marshal/parse
+passes over the whole history; history arg parsing is lazy),
+ordered Zen body marshal 5.3 ms / 18,728 allocs -> 0.41 ms / 404
+allocs (byte-append encoder instead of json.Encoder per scalar),
+jsonv.Parse 0.95 ms -> 0.61 ms (native parser, encoding/json
+fallback, fuzz-diffed). Benchmarks live in
+`internal/server/ordered_bench_test.go` and
+`internal/upstreams/transform_bench_test.go`.
 
 ## Differences vs the original upstream ([ihsan-ramadhan/bansos-router](https://github.com/ihsan-ramadhan/bansos-router))
 

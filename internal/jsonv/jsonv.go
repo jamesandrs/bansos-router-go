@@ -4,7 +4,6 @@
 package jsonv
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
@@ -184,6 +183,9 @@ func (v Value) Append(dst []byte) []byte {
 	return dst
 }
 
+// AppendString appends s as a JSON string (see appendString).
+func AppendString(dst []byte, s string) []byte { return appendString(dst, s) }
+
 // appendString is encoding/json with SetEscapeHTML(false), hand-rolled:
 // the Encoder+Buffer per string/node was tens of thousands of tiny
 // allocations on a large chat body. Byte-identical output (fuzz-diffed
@@ -245,19 +247,6 @@ func hexDigit(n byte) byte {
 		return '0' + n
 	}
 	return 'a' + n - 10
-}
-
-func Parse(data []byte) (Value, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	v, err := decode(dec)
-	if err != nil {
-		return Null(), err
-	}
-	if dec.More() {
-		return Null(), errors.New("trailing data")
-	}
-	return v, nil
 }
 
 func decode(dec *json.Decoder) (Value, error) {

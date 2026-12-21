@@ -1195,7 +1195,18 @@ func RestoreBridgedCalls(messages jsonv.Value, body jsonv.Value) (jsonv.Value, e
 		if name == "" {
 			return tc
 		}
-		args, argsOk := parseArgs(raw)
+		// Lazy: only shell/read targets need parsed args; parsing
+		// every history call's arguments was ~10% of transform time
+		// on tool-heavy histories.
+		var args V
+		argsOk, argsParsed := false, false
+		parse := func() bool {
+			if !argsParsed {
+				args, argsOk = parseArgs(raw)
+				argsParsed = true
+			}
+			return argsOk
+		}
 		replace := func(newName string, newArgs *string) V {
 			fn := get(tc, "function").With("name", str(newName))
 			if newArgs != nil {
@@ -1203,13 +1214,13 @@ func RestoreBridgedCalls(messages jsonv.Value, body jsonv.Value) (jsonv.Value, e
 			}
 			return tc.With("function", fn)
 		}
-		if shellTarget != nil && name == shellTarget.name && argsOk {
+		if shellTarget != nil && name == shellTarget.name && parse() {
 			if translated, ok := shellArgsFromCaller(*shellTarget, args); ok {
 				s := jsStringify(translated)
 				return replace("shell", &s)
 			}
 		}
-		if readTarget != nil && name == readTarget.name && argsOk {
+		if readTarget != nil && name == readTarget.name && parse() {
 			if translated, ok := readArgsFromCaller(*readTarget, args); ok {
 				s := jsStringify(translated)
 				return replace("read", &s)
