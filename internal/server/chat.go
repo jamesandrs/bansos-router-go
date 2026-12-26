@@ -1455,6 +1455,12 @@ func (s *Server) sourceOf(model string) string {
 	if m, ok := s.Catalog().Resolve(model); ok {
 		return m.Source
 	}
+	if c := findCombo(s.Config().Combos, model, func(id string) bool {
+		_, ok := s.Catalog().Resolve(id)
+		return ok
+	}); c != nil {
+		return "combo"
+	}
 	return "unknown"
 }
 
@@ -2038,14 +2044,41 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	}
 	model := strField(parsed, "model")
 	stream := boolField(parsed, "stream")
-	resolved, found := s.Catalog().Resolve(model)
-	if !found {
-		s.sendAnthropicError(w, r, 400, "unknown model: "+model, nil)
-		return
+	cat := s.Catalog()
+	combo := findCombo(s.Config().Combos, model, func(id string) bool {
+		_, ok := cat.Resolve(id)
+		return ok
+	})
+	comboQueue := []upstreams.ModelDef{}
+	if combo != nil {
+		seen := map[string]bool{}
+		for _, id := range combo.Models {
+			if m, ok := cat.Resolve(id); ok && !seen[m.ID] {
+				seen[m.ID] = true
+				comboQueue = append(comboQueue, m)
+			}
+		}
+		if len(comboQueue) == 0 {
+			s.sendAnthropicError(w, r, 400, fmt.Sprintf(
+				"combo %q has no available models (tried: %s)", combo.Name, strings.Join(combo.Models, ", ")), nil)
+			return
+		}
 	}
-	if s.Catalog().UpstreamBySource(resolved.Source) == nil {
-		s.sendAnthropicError(w, r, 502, "no upstream for source: "+resolved.Source, nil)
-		return
+	var resolved upstreams.ModelDef
+	isCombo := len(comboQueue) > 0
+	if isCombo {
+		resolved = comboQueue[0]
+	} else {
+		var found bool
+		resolved, found = cat.Resolve(model)
+		if !found {
+			s.sendAnthropicError(w, r, 400, "unknown model: "+model, nil)
+			return
+		}
+		if cat.UpstreamBySource(resolved.Source) == nil {
+			s.sendAnthropicError(w, r, 502, "no upstream for source: "+resolved.Source, nil)
+			return
+		}
 	}
 	started := time.Now()
 	chatBody, _ := parsed["chatBody"].(map[string]any)
@@ -2053,12 +2086,18 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		chatBody = map[string]any{}
 	}
 	chatBody["model"] = resolved.ID
-	flight := s.startFlight(client, model, resolved.Source)
+	requestedID := resolved.ID
+	upstreamForFlight := resolved.Source
+	if isCombo {
+		requestedID = model
+		upstreamForFlight = s.sourceOf(model)
+	}
+	flight := s.startFlight(client, model, upstreamForFlight)
 	defer s.endFlight(flight)
 
 	result, fe := s.forward(r, model, chatBody)
 	if fe != nil {
-		s.recordError("anthropic", model, model, resolved.Source, fe.status, started, client)
+		s.recordError("anthropic", model, requestedID, upstreamForFlight, fe.status, started, client)
 		s.sendAnthropicForwardError(w, r, fe)
 		return
 	}
@@ -2079,7 +2118,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 			s.sendAnthropicError(w, r, 502, "invalid upstream response", nil)
 			return
 		}
-		s.recordCompletion("anthropic", "anthropic done", current.ID, resolved.ID,
+		s.recordCompletion("anthropic", "anthropic done", current.ID, requestedID,
 			currentUp.ID(), extractUsage(v), started, client)
 		members := []jsonv.Member{}
 		for _, k := range msg.Keys() {
@@ -2154,9 +2193,9 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		writeAll(encoder.Finish())
 	}
 	if failed {
-		s.recordError("anthropic", current.ID, resolved.ID, currentUp.ID(), 502, started, client)
+		s.recordError("anthropic", current.ID, requestedID, currentUp.ID(), 502, started, client)
 	} else if r.Context().Err() == nil {
-		s.recordCompletion("anthropic", "anthropic done", current.ID, resolved.ID,
+		s.recordCompletion("anthropic", "anthropic done", current.ID, requestedID,
 			currentUp.ID(), streamUsage, started, client)
 	}
 }

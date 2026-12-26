@@ -521,6 +521,13 @@ func pickSmartDefaultModel(models []jsonv.Value) (jsonv.Value, error) {
 		if truthy(paid) {
 			continue
 		}
+		source, err := prop(m, "source")
+		if err != nil {
+			return jsonv.Null(), err
+		}
+		if src, ok := source.AsString(); ok && src == "combo" {
+			continue
+		}
 		id, err := prop(m, "id")
 		if err != nil {
 			return jsonv.Null(), err

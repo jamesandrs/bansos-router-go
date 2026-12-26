@@ -450,10 +450,16 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, method, pat
 			s.sendJSON(w, r, 400, errBody("missing adapter id query parameter"), nil)
 			return
 		}
+		pool := append([]upstreams.ModelDef{}, s.Catalog().ServableModels()...)
+		for _, combo := range s.Config().Combos {
+			if def, ok := s.comboModelDef(combo); ok {
+				pool = append(pool, def)
+			}
+		}
 		info, writes, err := setup.Render(id, setup.Options{
 			BaseURL: setupBaseURL(s.runningBind(), s.runningPort()),
 			Model:   q.Get("model"), Models: q["models"], Upstreams: q["upstream"],
-			Pool: s.Catalog().ServableModels()})
+			Pool: pool})
 		if err != nil {
 			s.sendJSON(w, r, 404, errBody(fmt.Sprintf("adapter %q not found", id)), nil)
 			return
@@ -790,24 +796,63 @@ func (s *Server) applySetup(body any) (int, map[string]any) {
 	cat := s.Catalog()
 	model := ""
 	if raw, present := rec["model"]; present && raw != "" {
-		def, found := upstreams.ModelDef{}, false
-		if str, isStr := raw.(string); isStr {
-			def, found = cat.Resolve(str)
+		rawStr, isStr := raw.(string)
+		var combo *routing.Combo
+		if isStr {
+			combo = findCombo(s.Config().Combos, rawStr, func(id string) bool {
+				_, ok := cat.Resolve(id)
+				return ok
+			})
 		}
-		if !found {
-			return 400, errBody(fmt.Sprintf("unknown model: %v", raw))
-		}
-		servable := false
-		for _, m := range cat.ServableModels() {
-			if m.ID == def.ID && m.Source == def.Source {
-				servable = true
+		if combo != nil {
+			def, ok := s.comboModelDef(*combo)
+			if !ok {
+				return 400, errBody(fmt.Sprintf(
+					"combo %q has no available models (tried: %s)",
+					combo.Name, strings.Join(combo.Models, ", ")))
 			}
+			servable := false
+			servableModels := cat.ServableModels()
+			for _, memberID := range combo.Models {
+				member, ok := cat.Resolve(memberID)
+				if !ok {
+					continue
+				}
+				for _, m := range servableModels {
+					if m.ID == member.ID && m.Source == member.Source {
+						servable = true
+						break
+					}
+				}
+				if servable {
+					break
+				}
+			}
+			if !servable {
+				return 400, errBody(fmt.Sprintf(
+					"model %s is served by %s, which strict mode blocks", def.ID, def.Source))
+			}
+			model = rawStr
+		} else {
+			def, found := upstreams.ModelDef{}, false
+			if isStr {
+				def, found = cat.Resolve(rawStr)
+			}
+			if !found {
+				return 400, errBody(fmt.Sprintf("unknown model: %v", raw))
+			}
+			servable := false
+			for _, m := range cat.ServableModels() {
+				if m.ID == def.ID && m.Source == def.Source {
+					servable = true
+				}
+			}
+			if !servable {
+				return 400, errBody(fmt.Sprintf(
+					"model %s is served by %s, which strict mode blocks", def.ID, def.Source))
+			}
+			model = rawStr
 		}
-		if !servable {
-			return 400, errBody(fmt.Sprintf(
-				"model %s is served by %s, which strict mode blocks", def.ID, def.Source))
-		}
-		model = raw.(string)
 	}
 	list := func(key string) ([]string, bool) {
 		v, present := rec[key]
@@ -833,7 +878,12 @@ func (s *Server) applySetup(body any) (int, map[string]any) {
 	if !okModels || !okUpstreams {
 		return 400, errBody("models and upstreams must be lists of ids")
 	}
-	servable := cat.ServableModels()
+	servable := append([]upstreams.ModelDef{}, cat.ServableModels()...)
+	for _, combo := range s.Config().Combos {
+		if def, ok := s.comboModelDef(combo); ok {
+			servable = append(servable, def)
+		}
+	}
 	pool := make([]jsonv.Value, len(servable))
 	for i, m := range servable {
 		input := make([]jsonv.Value, len(m.Input))
