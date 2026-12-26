@@ -290,8 +290,11 @@ func runDaemon(args []string) int {
 		}
 	}
 	_ = os.MkdirAll(config.LogDir(), 0o755)
-	rotateLog()
-	logFile, _ := os.OpenFile(config.LogFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	cleanupLogAtStart()
+	logFile, err := os.OpenFile(config.LogFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bansos-go: cannot open log %s: %v\n", config.LogFile(), err)
+	}
 	out := io.Writer(os.Stdout)
 	if logFile != nil {
 		out = io.MultiWriter(os.Stdout, logFile)
@@ -385,13 +388,49 @@ func runDaemon(args []string) int {
 	return 0
 }
 
-func rotateLog() {
-	info, err := os.Stat(config.LogFile())
-	if err != nil || info.Size() <= 5*1024*1024 {
+const (
+	logRotateMaxBytes  = 5 * 1024 * 1024
+	logKeepGenerations = 2 // .1 and .2
+)
+
+func cleanupLogAtStart() { pruneAndRotateLogs(config.LogDir(), config.LogFile()) }
+
+// pruneAndRotateLogs prunes stale rotated generations, then rotates the
+// active log if it exceeds logRotateMaxBytes. Best-effort: failures are
+// reported to stderr (the file logger does not exist yet) and never
+// block startup.
+func pruneAndRotateLogs(dir, active string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "bansos-go: cannot read log dir %s: %v\n", dir, err)
+		}
+	} else {
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasPrefix(name, "bansosd.log.") {
+				continue
+			}
+			suffix := strings.TrimPrefix(name, "bansosd.log.")
+			if suffix == "1" || suffix == "2" {
+				continue
+			}
+			// any other bansosd.log.* (e.g. .3, .1.tmp, orphans) is stale
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+				fmt.Fprintf(os.Stderr, "bansos-go: cannot remove stale log %s: %v\n", name, err)
+			}
+		}
+	}
+	info, err := os.Stat(active)
+	if err != nil || info.IsDir() || info.Size() <= logRotateMaxBytes {
 		return
 	}
-	_ = os.Rename(config.LogFile()+".1", config.LogFile()+".2")
-	_ = os.Rename(config.LogFile(), config.LogFile()+".1")
+	if err := os.Rename(active+".1", active+".2"); err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "bansos-go: cannot rotate %s.1: %v\n", active, err)
+	}
+	if err := os.Rename(active, active+".1"); err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "bansos-go: cannot rotate %s: %v\n", active, err)
+	}
 }
 
 // ------------------------------------------------------------ state/probe
