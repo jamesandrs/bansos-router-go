@@ -77,6 +77,15 @@ jobs:
           go vet ./...
           go test ./...
 
+      - name: Install pinned Android NDK (cgo android/arm64 build)
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$sdkmanager" ] || sdkmanager="$(command -v sdkmanager)"
+          "$sdkmanager" --sdk_root="$sdk" "ndk;30.0.16248370" < <(yes) >/dev/null
+          echo "$sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
       - name: GoReleaser (archives + checksums + categorized notes)
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

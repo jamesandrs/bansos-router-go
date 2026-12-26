@@ -13,13 +13,20 @@ builds:
     binary: bansos-go
     env: [CGO_ENABLED=0]
     flags: [-trimpath, -buildvcs=false]
-    goos: [linux, darwin, windows, android]
+    goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     ignore:
-      - goos: android
-        goarch: amd64
       - goos: windows
         goarch: arm64
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+  - id: bansos-go-android
+    main: ./cmd/bansos-go
+    binary: bansos-go
+    env: [CGO_ENABLED=1, CC=aarch64-linux-android21-clang, CGO_LDFLAGS=-llog]
+    flags: [-trimpath, -buildvcs=false]
+    goos: [android]
+    goarch: [arm64]
     ldflags:
       - -s -w -X main.version={{ .Version }}
 archives:

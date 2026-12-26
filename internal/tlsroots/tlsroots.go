@@ -118,6 +118,8 @@ func Install() {
 // Pure-Go (CGO_ENABLED=0) binaries in Termux have no /etc/resolv.conf,
 // so the built-in resolver fails every lookup in ~ms (502 upstream).
 // Fall back to public resolvers when the system lookup fails.
+// Android cgo builds resolve via netd and reach this fallback only
+// after a system-dial failure.
 
 var publicResolvers = []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
 
@@ -245,7 +247,7 @@ func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialer := &net.Dialer{Timeout: 10 * time.Second}
 		return dialer.DialContext(ctx, network, addr)
 	}
-	if isTermux() {
+	if isTermux() && !androidCgoResolver {
 		// system resolver points at [::1]:53 and refuses; skip it
 		return dialResolved(ctx, network, host, port)
 	}
