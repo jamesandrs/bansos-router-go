@@ -24,6 +24,41 @@ func hasImage(m upstreams.ModelDef) bool {
 	return false
 }
 
+// comboModelDef is the setup-pool / listing view of a combo: synthetic
+// ModelDef aggregated from its resolvable members (min context / max
+// output, any reasoning/image/tool support).
+func (s *Server) comboModelDef(combo routing.Combo) (upstreams.ModelDef, bool) {
+	cat := s.Catalog()
+	members := []upstreams.ModelDef{}
+	for _, id := range combo.Models {
+		if m, ok := cat.Resolve(id); ok {
+			members = append(members, m)
+		}
+	}
+	if len(members) == 0 {
+		return upstreams.ModelDef{}, false
+	}
+	ctxWin, maxTok := members[0].ContextWindow, members[0].MaxTokens
+	reasoning, image, tools := false, false, false
+	for _, m := range members {
+		ctxWin = min(ctxWin, m.ContextWindow)
+		maxTok = min(maxTok, m.MaxTokens)
+		reasoning = reasoning || m.Reasoning
+		image = image || hasImage(m)
+		tools = tools || supportsTools(m)
+	}
+	input := []string{"text"}
+	if image {
+		input = []string{"text", "image"}
+	}
+	return upstreams.ModelDef{
+		ID: routing.ComboID(combo.Name), Name: "Combo: " + combo.Name,
+		Source: "combo", Reasoning: reasoning,
+		ContextWindow: ctxWin, MaxTokens: maxTok, Input: input,
+		SupportsTools: &tools,
+	}, true
+}
+
 // GET /v1/models (and /models): combos first with min context / min max
 // output across members, then servable models (?all for the full list).
 var modelsCache struct {
@@ -58,34 +93,16 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 	data := []map[string]any{}
 	for _, combo := range cfg.Combos {
-		members := []upstreams.ModelDef{}
-		for _, id := range combo.Models {
-			if m, ok := cat.Resolve(id); ok {
-				members = append(members, m)
-			}
-		}
-		if len(members) == 0 {
+		def, ok := s.comboModelDef(combo)
+		if !ok {
 			continue
 		}
-		ctxWin, maxTok := members[0].ContextWindow, members[0].MaxTokens
-		reasoning, image, tools := false, false, false
-		for _, m := range members {
-			ctxWin = min(ctxWin, m.ContextWindow)
-			maxTok = min(maxTok, m.MaxTokens)
-			reasoning = reasoning || m.Reasoning
-			image = image || hasImage(m)
-			tools = tools || supportsTools(m)
-		}
-		input := []string{"text"}
-		if image {
-			input = []string{"text", "image"}
-		}
 		data = append(data, map[string]any{
-			"id": routing.ComboID(combo.Name), "object": "model", "created": 0,
-			"owned_by": "combo", "source": "combo", "name": "Combo: " + combo.Name,
-			"context_window": ctxWin, "context_length": ctxWin,
-			"max_tokens": maxTok, "max_completion_tokens": maxTok, "maxTokens": maxTok,
-			"reasoning": reasoning, "input": input, "supports_tools": tools,
+			"id": def.ID, "object": "model", "created": 0,
+			"owned_by": def.Source, "source": def.Source, "name": def.Name,
+			"context_window": def.ContextWindow, "context_length": def.ContextWindow,
+			"max_tokens": def.MaxTokens, "max_completion_tokens": def.MaxTokens, "maxTokens": def.MaxTokens,
+			"reasoning": def.Reasoning, "input": def.Input, "supports_tools": supportsTools(def),
 			"combo_models": combo.Models,
 		})
 	}

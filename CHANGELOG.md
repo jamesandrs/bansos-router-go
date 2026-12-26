@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- Docs: README status and benchmarks header updated for v0.1.3
-  release (2026-12-21).
+### Added
+- Combo models appear in model listing, admin setup pool, and adapter default selection
 
+### Changed
+- Daemon now cleans up logs at startup and reports log open errors
+
+### Fixed
+- Chat records requested model id for combo resolutions
 ## v0.1.3 — 2026-12-21
 
 - Zen tool aliasing/429 rotation: history and forced `tool_choice`
