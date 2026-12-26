@@ -10,6 +10,10 @@
 
 ### Fixed
 - Chat records requested model id for combo resolutions
+- Android/Termux: cgo release builds resolve DNS through Bionic/netd,
+  falling back to public resolvers only after a system-dial failure;
+  Android archives are built with the pinned NDK (cgo, arm64).
+
 ## v0.1.3 — 2026-12-21
 
 - Zen tool aliasing/429 rotation: history and forced `tool_choice`

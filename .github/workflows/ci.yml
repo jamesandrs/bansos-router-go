@@ -40,6 +40,15 @@ jobs:
         with:
           bun-version: 1.5.0
 
+      - name: Install pinned Android NDK (cgo android/arm64 build)
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$sdkmanager" ] || sdkmanager="$(command -v sdkmanager)"
+          "$sdkmanager" --sdk_root="$sdk" "ndk;30.0.16248370" < <(yes) >/dev/null
+          echo "$sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
       - name: Build dashboard (Bun, no npm)
         working-directory: web
         run: |
@@ -60,7 +69,9 @@ jobs:
 
       - name: Cross-compile smoke
         run: |
-          for target in linux/amd64 linux/arm64 android/arm64 windows/amd64 darwin/arm64; do
+          CC=aarch64-linux-android21-clang CGO_ENABLED=1 CGO_LDFLAGS=-llog GOOS=android GOARCH=arm64 go build -o /dev/null ./cmd/bansos-go
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -o /dev/null ./cmd/bansos-go
+          for target in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
             echo "== $target"
             CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" \
               go build -o /dev/null ./cmd/bansos-go

@@ -29,7 +29,7 @@ Priority: optional
 Installed-Size: $size_kb
 Description: bansos-router-go daemon (bansos-go)
  Free, keyless coding models behind one local OpenAI/Anthropic-compatible
- endpoint. Go port of bansos-router; single static binary, dashboard
+ endpoint. Go port of bansos-router; single binary, dashboard
  embedded. Android/Termux has no autostart: run bansos-go start --bg.
 CONTROL
 echo "2.0" > "$stage/debian-binary"
