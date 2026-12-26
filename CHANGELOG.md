@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.4 — 2026-12-26
+
 ### Added
 - Combo models appear in model listing, admin setup pool, and adapter default selection
 
