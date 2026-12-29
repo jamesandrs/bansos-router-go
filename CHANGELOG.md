@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- omp plugin no longer blocks startup on a cold daemon/catalog (was up
+  to 30s pre-TUI): registers the cached catalog immediately and loads
+  live models in the background, re-registering when ready. A
+  cache-less first run waits at most 1.5s.
+
 ## v0.1.4 — 2026-12-26
 
 ### Added

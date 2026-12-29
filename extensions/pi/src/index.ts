@@ -56,10 +56,13 @@ const EXTENSION_VERSION = "0.1.4";
 // the Go daemon binary; the TypeScript original's `bansos` is a different program
 const DAEMON_BIN = "bansos-go";
 
-// model loading: retry the daemon + catalog instead of registering a
-// predefined list. Blocking budget at load, then background rounds that
-// re-register the provider when the live catalog lands.
-const LOAD_BUDGET_MS = 30_000;
+// model loading: never block omp startup on the daemon/catalog. Provider
+// extensions load pre-TUI with no host timeout, so awaiting a cold daemon
+// (spawn + upstream catalog refresh) froze startup for 16-30s. Register
+// the cached catalog immediately and load live models in background
+// rounds that re-register when they land. Only a cache-less first run
+// waits, briefly, so the provider is not empty on first frame.
+const NO_CACHE_BUDGET_MS = 1_500;
 const BACKGROUND_BUDGET_MS = 10 * 60_000;
 
 function sleep(ms: number, unref = false): Promise<void> {
@@ -248,19 +251,27 @@ export default async function (pi: ExtensionAPI) {
     register(chooseModels(live.models, cached, live.catalogReady));
   };
 
-  const live = await loadLiveModels(LOAD_BUDGET_MS);
-  applyLive(live);
+  endpoint = readEndpoint();
+  const cached = readCachedModels();
+  let liveReady = false;
+  if (cached.length > 0) {
+    register(cached);
+  } else {
+    const live = await loadLiveModels(NO_CACHE_BUDGET_MS);
+    liveReady = live.catalogReady && live.models.length > 0;
+    applyLive(live);
+  }
 
-  // Catalog not ready yet (slow cold start, daemon installed/started after
-  // omp, network still coming up): keep retrying in the background and
-  // re-register when the live list lands. registerProvider takes effect
-  // immediately after the initial load phase.
-  if (!(live.catalogReady && live.models.length > 0)) {
+  // Live catalog loads in the background (cold daemon spawn, upstream
+  // refresh, daemon installed/started after omp, network still coming
+  // up): retry rounds re-register when the live list lands.
+  // registerProvider takes effect immediately after the initial load.
+  if (!liveReady) {
     void (async () => {
       const deadline = Date.now() + BACKGROUND_BUDGET_MS;
-      let delay = 2000;
+      let delay = 0;
       while (!stopped && Date.now() < deadline) {
-        await sleep(delay, true);
+        if (delay > 0) await sleep(delay, true);
         if (stopped) return;
         const retry = await loadLiveModels(20_000);
         if (stopped) return;
@@ -268,9 +279,9 @@ export default async function (pi: ExtensionAPI) {
           applyLive(retry);
           return;
         }
-        // partial progress beats an empty provider while retries continue
-        if (registeredCount === 0 && retry.models.length > 0) applyLive(retry);
-        delay = Math.min(delay * 2, 30_000);
+        // partial progress beats a thinner provider while retries continue
+        if (retry.models.length > registeredCount) applyLive(retry);
+        delay = delay === 0 ? 2000 : Math.min(delay * 2, 30_000);
       }
     })();
   }
