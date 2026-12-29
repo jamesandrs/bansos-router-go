@@ -10,7 +10,7 @@ endpoint — a Go port of [bansos-router](https://github.com/ihsan-ramadhan/bans
 shipping as a single binary: **`bansos-go`**. No Node runtime needed,
 including on Termux (Android arm64).
 
-> **Status: v0.1.4 released (2026-12-26), device-tested on Termux.** All bridgeable
+> **Status: v0.1.5 released (2026-12-29), device-tested on Termux.** All bridgeable
 > modules were ported with [go-anything](https://github.com/boracomet/go-anything) (record/diff/fuzz/gate against
 > the TS original — see [docs/go-anything/](docs/go-anything/)).
 > Releases ship GoReleaser archives + checksums and Termux
@@ -163,7 +163,7 @@ version. Autostart is supported on Linux (systemd user unit), macOS
 ## Benchmarks & differences vs the original
 
 Measured locally 2026-12-20, released v0.1.1 vs original (2026-12-21
-component pass in docs/benchmarks.md; v0.1.4 released 2026-12-26)
+component pass in docs/benchmarks.md; v0.1.5 released 2026-12-29)
 [bansos-router](https://github.com/ihsan-ramadhan/bansos-router)
 0.6.5 (npm + Bun, fresh config, loopback, medians of 3): cold start
 51ms vs 112ms, `--version` 7.7ms vs 58ms, 12.9MB single binary vs

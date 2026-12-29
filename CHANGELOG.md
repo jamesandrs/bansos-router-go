@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.5 — 2026-12-29
 
 ### Fixed
 - omp plugin no longer blocks startup on a cold daemon/catalog (was up
